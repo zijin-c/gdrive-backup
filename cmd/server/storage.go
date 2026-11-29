@@ -537,3 +537,142 @@ func (s *Server) handleDriveMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
+
+func copyName(name string, isDir bool) string {
+	if isDir {
+		return name + " (副本)"
+	}
+	for _, suf := range []string{".tar.zst.enc", ".tar.gz.enc", ".tar.zst", ".tar.gz"} {
+		if strings.HasSuffix(strings.ToLower(name), suf) {
+			return name[:len(name)-len(suf)] + " (副本)" + name[len(name)-len(suf):]
+		}
+	}
+	ext := path.Ext(name)
+	if ext != "" && ext != name {
+		return name[:len(name)-len(ext)] + " (副本)" + ext
+	}
+	return name + " (副本)"
+}
+
+func (s *Server) handleDriveMove(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From  string `json:"from"`
+		ToDir string `json:"to_dir"`
+		Dir   bool   `json:"dir"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	from, err := cleanDrivePath(req.From)
+	if err != nil || from == "" || from == trashFolder || strings.HasPrefix(from, trashFolder+"/") {
+		writeErr(w, 400, "非法源路径")
+		return
+	}
+	toDir, err := cleanDrivePath(req.ToDir)
+	if err != nil || toDir == trashFolder || strings.HasPrefix(toDir, trashFolder+"/") {
+		writeErr(w, 400, "非法目标路径")
+		return
+	}
+	srcParent := path.Dir(from)
+	if srcParent == "." {
+		srcParent = ""
+	}
+	if srcParent == toDir {
+		writeErr(w, 400, "已在目标文件夹中")
+		return
+	}
+	if req.Dir && (toDir == from || strings.HasPrefix(toDir, from+"/")) {
+		writeErr(w, 400, "不能将文件夹移动到自身或其子文件夹中")
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	dstRel := path.Join(toDir, path.Base(from))
+	src := proto.JoinRemote(dc.Remote, from)
+	dst := proto.JoinRemote(dc.Remote, dstRel)
+	if req.Dir {
+		if _, err := rcloneRun(ctx, dc, "move", src, dst, "--delete-empty-src-dirs"); err != nil {
+			writeErr(w, 400, "移动失败："+err.Error())
+			return
+		}
+		rcloneRun(ctx, dc, "mkdir", dst)
+		rcloneRun(ctx, dc, "rmdir", src)
+	} else {
+		if _, err := rcloneRun(ctx, dc, "moveto", src, dst); err != nil {
+			writeErr(w, 400, "移动失败："+err.Error())
+			return
+		}
+		if !strings.HasSuffix(from, ".sha256") {
+			rcloneRun(ctx, dc, "moveto", src+".sha256", dst+".sha256")
+		}
+	}
+	invalidateStorage()
+	writeJSON(w, 200, map[string]any{"ok": true, "path": dstRel})
+}
+
+func (s *Server) handleDriveCopy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From  string `json:"from"`
+		ToDir string `json:"to_dir"`
+		Dir   bool   `json:"dir"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	from, err := cleanDrivePath(req.From)
+	if err != nil || from == "" || from == trashFolder || strings.HasPrefix(from, trashFolder+"/") {
+		writeErr(w, 400, "非法源路径")
+		return
+	}
+	toDir, err := cleanDrivePath(req.ToDir)
+	if err != nil || toDir == trashFolder || strings.HasPrefix(toDir, trashFolder+"/") {
+		writeErr(w, 400, "非法目标路径")
+		return
+	}
+	if req.Dir && (toDir == from || strings.HasPrefix(toDir, from+"/")) {
+		writeErr(w, 400, "不能将文件夹复制到自身或其子文件夹中")
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	srcParent := path.Dir(from)
+	if srcParent == "." {
+		srcParent = ""
+	}
+	name := path.Base(from)
+	if srcParent == toDir {
+		name = copyName(name, req.Dir)
+	}
+	dstRel := path.Join(toDir, name)
+	src := proto.JoinRemote(dc.Remote, from)
+	dst := proto.JoinRemote(dc.Remote, dstRel)
+	if req.Dir {
+		if _, err := rcloneRun(ctx, dc, "copy", src, dst); err != nil {
+			writeErr(w, 400, "复制失败："+err.Error())
+			return
+		}
+		rcloneRun(ctx, dc, "mkdir", dst)
+	} else {
+		if _, err := rcloneRun(ctx, dc, "copyto", src, dst); err != nil {
+			writeErr(w, 400, "复制失败："+err.Error())
+			return
+		}
+		if !strings.HasSuffix(from, ".sha256") {
+			rcloneRun(ctx, dc, "copyto", src+".sha256", dst+".sha256")
+		}
+	}
+	invalidateStorage()
+	writeJSON(w, 200, map[string]any{"ok": true, "path": dstRel})
+}

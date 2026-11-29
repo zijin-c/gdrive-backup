@@ -67,6 +67,7 @@ const I = {
   chat: '<path d="M12 4.2c4.9 0 8.8 3.5 8.8 7.8s-3.9 7.8-8.8 7.8c-1.4 0-2.7-.3-3.9-.8l-4 1.2 1.1-3.4A7.4 7.4 0 0 1 3.2 12c0-4.3 3.9-7.8 8.8-7.8Z"/>',
   share: '<path d="M12 3.8v11M8.2 7.4 12 3.6l3.8 3.8"/><path d="M5.2 12.2v6a2 2 0 0 0 2 2h9.6a2 2 0 0 0 2-2v-6"/>',
   image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.6"/><circle cx="8.5" cy="9.5" r="1.4" fill="currentColor" stroke="none"/><path d="m4.5 17 4.8-4.8a1.4 1.4 0 0 1 2 0l2.2 2.2 2.3-2.3a1.4 1.4 0 0 1 2 0l2.7 2.8"/>',
+  move: '<path d="M3.5 7.4A2.2 2.2 0 0 1 5.7 5.2h4l2 2.2h6.6a2.2 2.2 0 0 1 2.2 2.2v7.6a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2Z"/><path d="M9.5 13.5h5.2M12.5 11.2l2.3 2.3-2.3 2.3"/>',
 };
 const IF = {
   home: '<path d="M11.2 3.5a1.3 1.3 0 0 1 1.6 0l8 6.4a1 1 0 0 1-.62 1.78H19v7.1a2 2 0 0 1-2 2h-3.1v-5.4a1.2 1.2 0 0 0-1.2-1.2h-1.4a1.2 1.2 0 0 0-1.2 1.2v5.4H7a2 2 0 0 1-2-2v-7.1H3.82a1 1 0 0 1-.62-1.78Z"/>',
@@ -552,7 +553,7 @@ async function pageDrive(el, rawPath) {
       </div>
     </div>
     <div id="dv-upbar"></div>
-    <div class="drive-layout" id="dv-layout"><div class="card" id="dv-files" style="overflow:hidden"></div><div id="dv-insp"></div></div>
+    <div class="drive-layout" id="dv-layout"><div class="card" id="dv-files" style="overflow:hidden"></div></div>
     <div id="dv-extra"></div>
   </div>`;
   const drawStorage = () => { const b = $('#dv-storage'); if (b) { b.innerHTML = storageCard(S.storage); const r = $('#st-refresh'); if (r) r.onclick = async (e) => { await busy(e.currentTarget, () => loadStorage(true)); drawStorage(); drawExtra(); loadDir(); }; } };
@@ -600,27 +601,47 @@ async function pageDrive(el, rawPath) {
       loadStorage(true).then(() => { drawStorage(); drawExtra(); });
     }
   };
-  $('#dv-up').onclick = () => $('#dv-upf').click();
-  $('#dv-upf').onchange = (e) => { uploadFiles(e.target.files); e.target.value = ''; };
-  const fbox = $('#dv-files');
-  fbox.ondragover = (e) => { e.preventDefault(); fbox.classList.add('drop-over'); };
-  fbox.ondragleave = (e) => { if (!fbox.contains(e.relatedTarget)) fbox.classList.remove('drop-over'); };
-  fbox.ondrop = (e) => { e.preventDefault(); fbox.classList.remove('drop-over'); if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files); };
-  $('#dv-mk').onclick = () => {
+  const promptMkdir = (targetPath = DV.path, onDone = () => loadDir()) => {
     const d = sheet({
-      title: '新建文件夹', sub: `位置：${esc((S.storage?.root || 'GBackup') + (DV.path ? '/' + DV.path : ''))}`,
+      title: '新建文件夹', sub: `位置：${esc((S.storage?.root || 'GBackup') + (targetPath ? '/' + targetPath : ''))}`,
       body: `<div class="field"><input class="inp" id="mk-n" placeholder="例如 常用工具" maxlength="80" autofocus style="height:44px;font-size:var(--fs-lg)"></div>`,
       foot: `<button class="btn gray" data-close>取消</button><button class="btn pri" id="mk-ok">创建</button>`,
     });
     const goMk = async () => {
       const name = $('#mk-n', d.el).value.trim();
       if (!name) return $('#mk-n', d.el).focus();
-      try { await busy($('#mk-ok', d.el), () => api('POST', '/api/drive/mkdir', { path: DV.path, name })); d.close(); toast('文件夹已创建'); loadDir(); }
+      try { await busy($('#mk-ok', d.el), () => api('POST', '/api/drive/mkdir', { path: targetPath, name })); d.close(); toast('文件夹已创建'); onDone(name); }
       catch (err) { toast(err.message, 'error'); }
     };
     $('#mk-ok', d.el).onclick = goMk;
     $('#mk-n', d.el).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); goMk(); } };
   };
+  DV.promptMkdir = promptMkdir;
+  $('#dv-up').onclick = () => $('#dv-upf').click();
+  $('#dv-upf').onchange = (e) => { uploadFiles(e.target.files); e.target.value = ''; };
+  const fbox = $('#dv-files');
+  fbox.ondragover = (e) => { e.preventDefault(); fbox.classList.add('drop-over'); };
+  fbox.ondragleave = (e) => { if (!fbox.contains(e.relatedTarget)) fbox.classList.remove('drop-over'); };
+  fbox.ondrop = (e) => { e.preventDefault(); fbox.classList.remove('drop-over'); if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files); };
+  fbox.onclick = (e) => {
+    if (!e.target.closest('[data-p]')) {
+      DV.sel = null;
+      $$('[data-p]', fbox).forEach(x => x.classList.remove('picked'));
+    }
+  };
+  fbox.oncontextmenu = (ev) => {
+    if (ev.target.closest('[data-p]')) return;
+    ev.preventDefault();
+    DV.sel = null;
+    $$('[data-p]', fbox).forEach(x => x.classList.remove('picked'));
+    ctxMenu(ev.clientX, ev.clientY, [
+      { icon: 'folder', label: '新建文件夹', run: () => promptMkdir() },
+      { icon: 'upload', label: '上传文件…', run: () => $('#dv-upf')?.click() },
+      '-',
+      { icon: 'refresh', label: '刷新', run: () => loadDir() },
+    ]);
+  };
+  $('#dv-mk').onclick = () => promptMkdir();
   $('#dv-q').oninput = (e) => { DV.q = e.target.value; drawFiles(); };
   $$('#dv-sort button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.sort); b.onclick = () => { DV.sort = b.dataset.v; $$('#dv-sort button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(); }; });
   $$('#dv-view button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.view); b.onclick = () => { DV.view = b.dataset.v; try { localStorage.setItem('gb-view', DV.view); } catch (e) {} $$('#dv-view button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(); }; });
@@ -673,8 +694,8 @@ function drawFiles() {
   const box = $('#dv-files'); if (!box) return;
   const list = sortedEntries();
   if (!list.length) {
-    box.innerHTML = `<div class="empty"><div class="art">${ficon(DV.q ? 'search' : 'cloud', 28)}</div><h4>${DV.q ? '没有找到' : DV.path ? '这个文件夹是空的' : '云盘里还没有备份'}</h4><p>${DV.q ? '换个关键词试试' : DV.path ? '' : '运行一次备份任务，快照会自动出现在这里。'}</p></div>`;
-    drawInspector(); return;
+    box.innerHTML = `<div class="empty"><div class="art">${ficon(DV.q ? 'search' : 'cloud', 28)}</div><h4>${DV.q ? '没有找到' : DV.path ? '这个文件夹是空的' : '云盘里还没有备份'}</h4><p>${DV.q ? '换个关键词试试' : DV.path ? '右键可新建文件夹或上传文件' : '运行一次备份任务，或右键新建文件夹 / 上传本地文件。'}</p></div>`;
+    return;
   }
   const key = (e) => esc(e.path);
   if (DV.view === 'grid') {
@@ -684,11 +705,10 @@ function drawFiles() {
   }
   $$('[data-p]', box).forEach(n => {
     const e = DV.entries.find(x => x.path === n.dataset.p);
-    n.onclick = () => { DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); drawInspector(); };
+    n.onclick = () => { DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); };
     n.ondblclick = () => openEntry(e);
-    n.oncontextmenu = (ev) => { ev.preventDefault(); DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); drawInspector(); ctxMenu(ev.clientX, ev.clientY, entryActions(e)); };
+    n.oncontextmenu = (ev) => { ev.preventDefault(); ev.stopPropagation(); DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); ctxMenu(ev.clientX, ev.clientY, entryActions(e)); };
   });
-  drawInspector();
 }
 GB.previewImg = (filePath, fileName, fileSize = 0) => {
   $('#lb')?.remove();
@@ -724,6 +744,10 @@ function entryActions(e) {
   if (!e.dir && e.kind === 'archive' && e.job_id) a.push({ icon: 'restore', label: '还原到服务器…', run: () => GB.restore(e.job_id, e.name) });
   if (e.dir && e.job_id) a.push({ icon: 'stack', label: '查看任务', run: () => go('#/jobs/' + e.job_id) });
   if (e.dir && e.agent_id) a.push({ icon: 'server', label: '查看服务器', run: () => go('#/agents/' + e.agent_id) });
+  a.push('-');
+  a.push({ icon: 'move', label: '移动到…', run: () => openFolderPicker(e, 'move') });
+  a.push({ icon: 'copy', label: '复制到…', run: () => openFolderPicker(e, 'copy') });
+  a.push({ icon: 'info', label: '查看属性', run: () => showProperties(e) });
   a.push({ icon: 'link', label: '复制路径', run: () => copyText((S.storage?.root || 'GBackup') + '/' + e.path) });
   a.push('-');
   a.push({ icon: 'trash', label: e.dir ? '移入回收站…' : '移入回收站', danger: true, run: () => deleteEntry(e) });
@@ -743,34 +767,120 @@ async function deleteEntry(e) {
   }
   catch (err) { toast(err.message, 'error'); }
 }
-function drawInspector() {
-  const lay = $('#dv-layout'), box = $('#dv-insp'); if (!lay) return;
-  const e = DV.entries.find(x => x.path === DV.sel);
-  lay.classList.toggle('insp', !!e);
-  if (!e) { box.innerHTML = ''; return; }
+function showProperties(e) {
   const img = !e.dir && isImg(e.name);
   const kind = e.dir ? (e.job_id ? '任务文件夹' : e.agent_id ? '服务器文件夹' : '文件夹') : img ? '图片文件' : e.kind === 'archive' ? (e.encrypted ? '加密备份快照' : '备份快照') : e.kind === 'checksum' ? 'SHA-256 校验文件' : '文件';
+  const loc = [S.storage?.root || 'GBackup', ...e.path.split('/').slice(0, -1).map((seg, i, arr) => (DV.crumbLabels || {})[arr.slice(0, i + 1).join('/')] || seg)].join(' / ');
   const kv = (k, v) => `<div class="kv"><span class="k muted">${k}</span><span class="v" style="color:var(--label)">${v}</span></div>`;
-  box.innerHTML = `<div class="card inspector">
-    <div class="row" style="justify-content:flex-end;margin:-8px -8px 0 0"><button class="iconbtn" id="in-x" title="关闭">${icon('x', 15, '', 2.2)}</button></div>
-    ${img ? `<img class="insp-thumb" id="in-img" src="/api/drive/preview?path=${encodeURIComponent(e.path)}" alt="${esc(e.name)}">` : `<div class="big">${entryIcon(e, 96)}</div>`}
-    <h3>${esc(e.label || e.name)}</h3><div class="kind">${kind}</div>
-    <div class="props">
-      ${kv('大小', e.size >= 0 ? bytes(e.size) : '—')}
-      ${e.dir ? '' : kv('修改时间', fmt(e.mtime, true))}
-      ${e.label ? kv('文件夹名', esc(e.name)) : ''}
-      ${kv('位置', `<span title="${esc(e.path)}">${esc([S.storage?.root || 'GBackup', ...e.path.split('/').slice(0, -1).map((seg, i, arr) => (DV.crumbLabels || {})[arr.slice(0, i + 1).join('/')] || seg)].join(' / '))}</span>`)}
-      ${e.encrypted ? kv('加密', 'AES-256') : ''}
-    </div>
-    <div class="acts">
-      ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `${img ? `<button class="btn pri" data-a="preview">${icon('image', 15)}查看大图</button>` : ''}<a class="btn ${img ? '' : 'pri'}" href="/api/drive/download?path=${encodeURIComponent(e.path)}">${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享链接</button>`}
-      ${!e.dir && e.kind === 'archive' && e.job_id ? `<button class="btn" data-a="restore">${icon('restore', 15)}还原到服务器</button>` : ''}
-      ${e.dir && e.job_id ? `<button class="btn" data-a="job">${icon('stack', 15)}查看任务</button>` : ''}
-      <button class="btn red" data-a="del">${icon('trash', 15)}移入回收站</button>
-    </div></div>`;
-  $('#in-x', box).onclick = () => { DV.sel = null; $$('#dv-files [data-p]').forEach(x => x.classList.remove('picked')); drawInspector(); };
-  const im = $('#in-img', box); if (im) im.onclick = () => GB.previewImg(e.path, e.name, e.size);
-  $$('[data-a]', box).forEach(b => b.onclick = () => ({ open: () => openEntry(e), preview: () => GB.previewImg(e.path, e.name, e.size), share: () => GB.shareFile(e.path, e.name, e.size), restore: () => GB.restore(e.job_id, e.name), job: () => go('#/jobs/' + e.job_id), del: () => deleteEntry(e) })[b.dataset.a]());
+  const d = sheet({
+    title: '属性',
+    body: `<div class="prop-head">
+        ${img ? `<img class="insp-thumb" id="pr-img" src="/api/drive/preview?path=${encodeURIComponent(e.path)}" alt="${esc(e.name)}">` : `<div class="big">${entryIcon(e, 84)}</div>`}
+        <h3>${esc(e.label || e.name)}</h3>
+        <div class="kind">${kind}</div>
+      </div>
+      <div class="prop-props">
+        ${kv('大小', e.size >= 0 ? bytes(e.size) : '—')}
+        ${e.dir ? '' : kv('修改时间', fmt(e.mtime, true))}
+        ${e.label ? kv('文件夹名', esc(e.name)) : ''}
+        ${kv('位置', `<span title="${esc(e.path)}">${esc(loc)}</span>`)}
+        ${e.encrypted ? kv('加密', 'AES-256') : ''}
+      </div>
+      <div class="prop-acts">
+        ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `${img ? `<button class="btn pri" data-a="preview">${icon('image', 15)}查看大图</button>` : ''}<a class="btn ${img ? '' : 'pri'}" href="/api/drive/download?path=${encodeURIComponent(e.path)}">${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享</button>`}
+        <button class="btn" data-a="move">${icon('move', 15)}移动</button>
+        <button class="btn" data-a="copy">${icon('copy', 15)}复制</button>
+        ${!e.dir && e.kind === 'archive' && e.job_id ? `<button class="btn" data-a="restore">${icon('restore', 15)}还原</button>` : ''}
+        ${e.dir && e.job_id ? `<button class="btn" data-a="job">${icon('stack', 15)}查看任务</button>` : ''}
+        <button class="btn red" data-a="del" style="margin-left:auto">${icon('trash', 15)}删除</button>
+      </div>`,
+    foot: `<button class="btn gray" data-close>关闭</button>`,
+  });
+  const im = $('#pr-img', d.el);
+  if (im) im.onclick = () => { d.close(); GB.previewImg(e.path, e.name, e.size); };
+  $$('[data-a]', d.el).forEach(b => b.onclick = () => {
+    const a = b.dataset.a;
+    d.close();
+    ({
+      open: () => openEntry(e),
+      preview: () => GB.previewImg(e.path, e.name, e.size),
+      share: () => GB.shareFile(e.path, e.name, e.size),
+      move: () => openFolderPicker(e, 'move'),
+      copy: () => openFolderPicker(e, 'copy'),
+      restore: () => GB.restore(e.job_id, e.name),
+      job: () => go('#/jobs/' + e.job_id),
+      del: () => deleteEntry(e),
+    })[a]?.();
+  });
+}
+function openFolderPicker(e, mode) {
+  const isMove = mode === 'move';
+  const srcParent = e.path.includes('/') ? e.path.split('/').slice(0, -1).join('/') : '';
+  let cur = srcParent;
+  const rootName = S.storage?.root || 'GBackup';
+  const labels = Object.assign({}, DV.crumbLabels || {});
+  const d = sheet({
+    title: isMove ? '移动到文件夹' : '复制到文件夹',
+    sub: `${e.dir ? '文件夹' : '文件'}：${esc(e.label || e.name)}`,
+    body: `<div class="fp-bar">
+        <div class="crumbs" id="fp-crumbs"></div>
+        <button class="btn sm" id="fp-mk">${icon('folder', 14)}新建</button>
+      </div>
+      <div class="fp-list" id="fp-list"><div class="fp-empty">加载中…</div></div>`,
+    foot: `<span class="xs muted ell" id="fp-dest" style="margin-right:auto;max-width:50%"></span><button class="btn gray" data-close>取消</button><button class="btn pri" id="fp-ok">${isMove ? '移动到此处' : '复制到此处'}</button>`,
+  });
+  const drawBar = () => {
+    const parts = cur ? cur.split('/') : [];
+    const lbl = (i, seg) => esc(labels[parts.slice(0, i + 1).join('/')] || seg);
+    $('#fp-crumbs', d.el).innerHTML = `<button data-p="">${esc(rootName)}</button>` + parts.map((p, i) => `<span class="sp">${icon('right', 13, '', 2.2)}</span><button data-p="${esc(parts.slice(0, i + 1).join('/'))}">${lbl(i, p)}</button>`).join('');
+    $$('#fp-crumbs button', d.el).forEach(b => b.onclick = () => load(b.dataset.p));
+    const destLabel = [rootName, ...parts.map((p, i) => labels[parts.slice(0, i + 1).join('/')] || p)].join(' / ');
+    $('#fp-dest', d.el).textContent = '目标：' + destLabel;
+    const sameMove = isMove && cur === srcParent;
+    const selfSub = e.dir && (cur === e.path || cur.startsWith(e.path + '/'));
+    const okBtn = $('#fp-ok', d.el);
+    okBtn.disabled = sameMove || selfSub;
+  };
+  const load = async (p) => {
+    cur = p;
+    drawBar();
+    const list = $('#fp-list', d.el);
+    list.innerHTML = `<div class="fp-empty">加载中…</div>`;
+    try {
+      const r = await GET('/api/drive/list?path=' + encodeURIComponent(cur));
+      Object.assign(labels, r.crumbs || {});
+      (r.entries || []).forEach(x => { if (x.label) labels[x.path] = x.label; });
+      drawBar();
+      const dirs = (r.entries || []).filter(x => x.dir);
+      const rows = [];
+      if (cur) {
+        const up = cur.includes('/') ? cur.split('/').slice(0, -1).join('/') : '';
+        rows.push(`<div class="fp-row" data-go="${esc(up)}">${icon('left', 15, 'muted', 2.2)}<span class="grow muted">返回上一级</span></div>`);
+      }
+      dirs.forEach(f => {
+        const dis = e.dir && (f.path === e.path || f.path.startsWith(e.path + '/'));
+        rows.push(`<div class="fp-row${dis ? ' dis' : ''}" data-go="${esc(f.path)}">${FOLDER(24)}<span class="grow ell">${esc(f.label || f.name)}</span>${icon('right', 14, 'muted', 2)}</div>`);
+      });
+      if (!dirs.length && !cur) list.innerHTML = `<div class="fp-empty">暂无子文件夹，可直接放在根目录或点击右上角新建</div>`;
+      else if (!dirs.length) list.innerHTML = rows.join('') + `<div class="fp-empty" style="min-height:110px">此文件夹下没有子文件夹</div>`;
+      else list.innerHTML = rows.join('');
+      $$('[data-go]', list).forEach(row => row.onclick = () => load(row.dataset.go));
+    } catch (err) {
+      list.innerHTML = `<div class="fp-empty" style="color:var(--red)">${esc(err.message)}</div>`;
+    }
+  };
+  $('#fp-mk', d.el).onclick = () => DV.promptMkdir(cur, () => load(cur));
+  $('#fp-ok', d.el).onclick = async () => {
+    try {
+      await busy($('#fp-ok', d.el), () => api('POST', isMove ? '/api/drive/move' : '/api/drive/copy', { from: e.path, to_dir: cur, dir: !!e.dir }));
+      d.close();
+      toast(isMove ? '已移动' : '已复制');
+      DV.sel = null;
+      loadDir();
+      loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
+    } catch (err) { toast(err.message, 'error'); }
+  };
+  load(cur);
 }
 function drawExtra() {
   const box = $('#dv-extra'); if (!box) return;

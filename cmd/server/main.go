@@ -181,6 +181,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/drive/delete", s.auth(s.handleDriveDelete))
 	mux.HandleFunc("POST /api/drive/upload", s.auth(s.handleDriveUpload))
 	mux.HandleFunc("POST /api/drive/mkdir", s.auth(s.handleDriveMkdir))
+	mux.HandleFunc("POST /api/drive/move", s.auth(s.handleDriveMove))
+	mux.HandleFunc("POST /api/drive/copy", s.auth(s.handleDriveCopy))
 	mux.HandleFunc("GET /api/trash", s.auth(s.handleListTrash))
 	mux.HandleFunc("POST /api/trash/{id}/restore", s.auth(s.handleRestoreTrash))
 	mux.HandleFunc("DELETE /api/trash/{id}", s.auth(s.handleDeleteTrash))
