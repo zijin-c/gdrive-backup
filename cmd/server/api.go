@@ -228,6 +228,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"matrix":           matrix,
 		"last_success":     lastOK,
 		"ai_ready":         s.st.S.Settings.AIKey != "",
+		"trash_count":      len(s.st.S.Trash),
 		"drive_configured": derr == nil,
 		"drive_error":      errString(derr),
 	})
@@ -732,6 +733,7 @@ type settingsView struct {
 	AIKey         string `json:"ai_key"`
 	AIModel       string `json:"ai_model"`
 	AIReady       bool   `json:"ai_ready"`
+	TrashDays     int    `json:"trash_days"`
 }
 
 func saInfo(js string) (email, project string) {
@@ -758,6 +760,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		TGToken: tok, TGChat: c.TGChat, Webhook: c.Webhook, NotifySuccess: c.NotifySuccess,
 		NotifyOffline: c.NotifyOffline, PublicURL: c.PublicURL, DevRemote: env("GB_DEV_REMOTE", ""),
 		AIProvider: c.AIProvider, AIBaseURL: c.AIBaseURL, AIKey: mask(c.AIKey), AIModel: c.AIModel, AIReady: c.AIKey != "",
+		TrashDays: s.trashDaysLocked(),
 	})
 }
 
@@ -873,6 +876,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := str("public_url"); ok {
 		c.PublicURL = strings.TrimRight(v, "/")
+	}
+	if raw, ok := req["trash_days"]; ok {
+		var days int
+		if json.Unmarshal(raw, &days) == nil && days >= 1 && days <= 3650 {
+			c.TrashDays = days
+		}
 	}
 	s.st.Save()
 	s.st.mu.Unlock()

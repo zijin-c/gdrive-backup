@@ -175,7 +175,7 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 	ag, jb := map[string]*usageGroup{}, map[string]*usageGroup{}
 	var files []driveEntry
 	for _, it := range items {
-		if strings.HasPrefix(it.Name, ".gbackup-probe") {
+		if strings.HasPrefix(it.Name, ".gbackup-probe") || it.Path == trashFolder || strings.HasPrefix(it.Path, trashFolder+"/") {
 			continue
 		}
 		info.Backup += it.Size
@@ -306,7 +306,7 @@ func (s *Server) handleDriveList(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(out, &items)
 		agentLbl, jobLbl := s.folderLabels()
 		for _, it := range items {
-			if strings.HasPrefix(it.Name, ".gbackup-probe") {
+			if strings.HasPrefix(it.Name, ".gbackup-probe") || (p == "" && it.Name == trashFolder) {
 				continue
 			}
 			e := driveEntry{Name: it.Name, Path: path.Join(p, it.Name), Dir: it.IsDir, Size: it.Size, ModTime: it.ModTime}
@@ -383,16 +383,43 @@ func (s *Server) handleDriveDownload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleDrivePreview(w http.ResponseWriter, r *http.Request) {
+	p, err := cleanDrivePath(r.URL.Query().Get("path"))
+	if err != nil || p == "" {
+		writeErr(w, 400, "非法路径")
+		return
+	}
+	ct := imageContentType(path.Base(p))
+	if ct == "" {
+		writeErr(w, 400, "不支持预览此文件类型")
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	cmd := rcloneCmd(r.Context(), dc, "cat", proto.JoinRemote(dc.Remote, p))
+	cmd.Stdout = w
+	if err := cmd.Run(); err != nil {
+		http.Error(w, err.Error(), 502)
+	}
+}
+
 func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
+		Dir  bool   `json:"dir"`
+		Size int64  `json:"size"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	p, err := cleanDrivePath(req.Path)
-	if err != nil || p == "" {
+	if err != nil || p == "" || p == trashFolder || strings.HasPrefix(p, trashFolder+"/") {
 		writeErr(w, 400, "非法路径")
 		return
 	}
@@ -403,18 +430,46 @@ func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	target := proto.JoinRemote(dc.Remote, p)
-	// folder → purge; file → deletefile (+ its checksum)
-	if _, err := rcloneRun(ctx, dc, "deletefile", target); err != nil {
-		if _, err2 := rcloneRun(ctx, dc, "purge", target); err2 != nil {
-			writeErr(w, 502, err.Error())
+	id := newID(6)
+	name := path.Base(p)
+	trashRel := path.Join(trashFolder, id, name)
+	src := proto.JoinRemote(dc.Remote, p)
+	dst := proto.JoinRemote(dc.Remote, trashRel)
+	isDir := req.Dir
+	if isDir {
+		if _, err := rcloneRun(ctx, dc, "move", src, dst); err != nil {
+			writeErr(w, 400, "移入回收站失败："+err.Error())
 			return
 		}
-	} else if !strings.HasSuffix(p, ".sha256") {
-		rcloneRun(ctx, dc, "deletefile", target+".sha256")
+	} else {
+		if _, err := rcloneRun(ctx, dc, "moveto", src, dst); err != nil {
+			// fallback if caller didn't pass Dir=true for a folder
+			if _, err2 := rcloneRun(ctx, dc, "move", src, dst); err2 != nil {
+				writeErr(w, 400, "移入回收站失败："+err.Error())
+				return
+			}
+			isDir = true
+		} else if !strings.HasSuffix(p, ".sha256") {
+			rcloneRun(ctx, dc, "moveto", src+".sha256", dst+".sha256")
+		}
 	}
+	s.st.mu.Lock()
+	days := s.trashDaysLocked()
+	now := time.Now()
+	s.st.S.Trash = append(s.st.S.Trash, &TrashItem{
+		ID:        id,
+		OrigPath:  p,
+		TrashPath: trashRel,
+		Name:      name,
+		Dir:       isDir,
+		Size:      req.Size,
+		DeletedAt: now,
+		ExpiresAt: now.AddDate(0, 0, days),
+	})
+	s.st.Save()
+	s.st.mu.Unlock()
 	invalidateStorage()
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "trash_days": days})
 }
 
 func (s *Server) handleDriveUpload(w http.ResponseWriter, r *http.Request) {

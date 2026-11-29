@@ -113,6 +113,7 @@ func (s *Server) schedTick() {
 	for _, n := range offline {
 		s.notify(fmt.Sprintf("🔴 服务器 %s 已离线超过 5 分钟", n), false)
 	}
+	go s.purgeExpiredTrash()
 }
 
 // ---------- notifications ----------

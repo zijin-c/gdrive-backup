@@ -66,6 +66,7 @@ const I = {
   newchat: '<path d="M12.2 4.5H6.4a2.2 2.2 0 0 0-2.2 2.2v10.9a2.2 2.2 0 0 0 2.2 2.2h10.9a2.2 2.2 0 0 0 2.2-2.2v-5.8"/><path d="M17.2 4a1.85 1.85 0 0 1 2.6 2.6L12 14.4l-3.3.7.7-3.3Z"/>',
   chat: '<path d="M12 4.2c4.9 0 8.8 3.5 8.8 7.8s-3.9 7.8-8.8 7.8c-1.4 0-2.7-.3-3.9-.8l-4 1.2 1.1-3.4A7.4 7.4 0 0 1 3.2 12c0-4.3 3.9-7.8 8.8-7.8Z"/>',
   share: '<path d="M12 3.8v11M8.2 7.4 12 3.6l3.8 3.8"/><path d="M5.2 12.2v6a2 2 0 0 0 2 2h9.6a2 2 0 0 0 2-2v-6"/>',
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.6"/><circle cx="8.5" cy="9.5" r="1.4" fill="currentColor" stroke="none"/><path d="m4.5 17 4.8-4.8a1.4 1.4 0 0 1 2 0l2.2 2.2 2.3-2.3a1.4 1.4 0 0 1 2 0l2.7 2.8"/>',
 };
 const IF = {
   home: '<path d="M11.2 3.5a1.3 1.3 0 0 1 1.6 0l8 6.4a1 1 0 0 1-.62 1.78H19v7.1a2 2 0 0 1-2 2h-3.1v-5.4a1.2 1.2 0 0 0-1.2-1.2h-1.4a1.2 1.2 0 0 0-1.2 1.2v5.4H7a2 2 0 0 1-2-2v-7.1H3.82a1 1 0 0 1-.62-1.78Z"/>',
@@ -120,12 +121,13 @@ const FOLDER = (s = 64) => {
   const id = ++_gid;
   return `<svg width="${s}" height="${s * .8125}" viewBox="0 0 64 52" aria-hidden="true"><defs><linearGradient id="fdb${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#58b0fa"/><stop offset="1" stop-color="#2b82e3"/></linearGradient><linearGradient id="fdf${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#89ceff"/><stop offset=".55" stop-color="#5ab3fa"/><stop offset="1" stop-color="#3c96ee"/></linearGradient></defs><path d="M4 9.5A5.5 5.5 0 0 1 9.5 4h12.6a4.4 4.4 0 0 1 3.1 1.28l2.5 2.44A4.4 4.4 0 0 0 30.8 9H54.5A5.5 5.5 0 0 1 60 14.5V22H4Z" fill="url(#fdb${id})"/><rect x="4" y="13.5" width="56" height="34.5" rx="5.5" fill="url(#fdf${id})"/><path d="M9.5 14.3h45" stroke="#fff" stroke-opacity=".55" stroke-width="1.1" stroke-linecap="round"/><path d="M5 42.5h54" stroke="#1860b8" stroke-opacity=".14" stroke-width="1"/><path d="M4.6 44.5A5.5 5.5 0 0 0 9.5 48h45a5.5 5.5 0 0 0 4.9-3.5" fill="none" stroke="#1b65c4" stroke-opacity=".28" stroke-width="1"/></svg>`;
 };
+const isImg = (name) => /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(String(name || ''));
 const DOC_KINDS = {
   ZST: ['#54b2ff', '#0a6ee8', 'archive'], GZ: ['#44d4e6', '#0c98b5', 'archive'], TAR: ['#8580ff', '#524ce0', 'archive'],
-  ENC: ['#ffbe55', '#f58200', 'lock'], SHA: ['#b8bac2', '#7e808a', 'shield'], FILE: ['#b8bac2', '#7e808a', 'file'],
+  ENC: ['#ffbe55', '#f58200', 'lock'], SHA: ['#b8bac2', '#7e808a', 'shield'], IMG: ['#ff6b93', '#e02d64', 'image'], FILE: ['#b8bac2', '#7e808a', 'file'],
 };
 function DOC(name, s = 48) {
-  const kind = /\.sha256$/.test(name) ? 'SHA' : /\.enc$/.test(name) ? 'ENC' : /\.zst/.test(name) ? 'ZST' : /\.gz/.test(name) ? 'GZ' : /\.tar/.test(name) ? 'TAR' : 'FILE';
+  const kind = /\.sha256$/.test(name) ? 'SHA' : /\.enc$/.test(name) ? 'ENC' : /\.zst/.test(name) ? 'ZST' : /\.gz/.test(name) ? 'GZ' : /\.tar/.test(name) ? 'TAR' : isImg(name) ? 'IMG' : 'FILE';
   const [c1, c2, g] = DOC_KINDS[kind];
   const id = ++_gid;
   return `<svg width="${s}" height="${s * 1.2}" viewBox="0 0 40 48" aria-hidden="true"><defs><linearGradient id="dg${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs>
@@ -283,7 +285,8 @@ window.addEventListener('blur', closeCtx);
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if ($('#ctx')) closeCtx();
+    if ($('#lb')) $('#lb').remove();
+    else if ($('#ctx')) closeCtx();
     else if (layers.length) layers[layers.length - 1].close();
     else if (S.aiOpen) GB.toggleAI(false);
   }
@@ -301,6 +304,7 @@ function setRefresh(fn, ms, el) {
 const routes = [
   [/^\/?$/, pageOverview, 'overview'],
   [/^\/drive(?:\/(.*))?$/, pageDrive, 'drive'],
+  [/^\/trash$/, pageTrash, 'trash'],
   [/^\/agents$/, pageAgents, 'agents'],
   [/^\/agents\/(\w+)$/, pageAgent, 'agents'],
   [/^\/jobs$/, pageJobs, 'jobs'],
@@ -339,6 +343,7 @@ function renderShell() {
       <nav class="nav">
         ${nav('overview', '#/', 'home', '概览')}
         ${nav('drive', '#/drive', 'cloud', '云盘')}
+        ${nav('trash', '#/trash', 'trash', '回收站', '<span class="c" id="nc-t"></span>')}
         <div class="cap">管理</div>
         ${nav('agents', '#/agents', 'server', '服务器', '<span class="c" id="nc-a"></span>')}
         ${nav('jobs', '#/jobs', 'stack', '备份任务', '<span class="c" id="nc-j"></span>')}
@@ -362,9 +367,10 @@ function renderShell() {
 function updateTop(ov) {
   if (!ov) return;
   S.overview = ov;
-  const a = $('#nc-a'), j = $('#nc-j');
+  const a = $('#nc-a'), j = $('#nc-j'), t = $('#nc-t');
   if (a) a.textContent = ov.agents.total || '';
   if (j) j.textContent = ov.jobs.total || '';
+  if (t) t.textContent = ov.trash_count || '';
 }
 async function loadStorage(refresh) {
   try { S.storage = await GET('/api/storage' + (refresh ? '?refresh=1' : '')); } catch (e) {}
@@ -684,12 +690,35 @@ function drawFiles() {
   });
   drawInspector();
 }
-function openEntry(e) { if (e.dir) go('#/drive/' + encodeURIComponent(e.path)); else window.location.href = '/api/drive/download?path=' + encodeURIComponent(e.path); }
+GB.previewImg = (filePath, fileName, fileSize = 0) => {
+  $('#lb')?.remove();
+  const url = '/api/drive/preview?path=' + encodeURIComponent(filePath);
+  const el = document.createElement('div');
+  el.className = 'lb-veil'; el.id = 'lb';
+  el.innerHTML = `<div class="lb-top">
+      <div class="grow" style="min-width:0"><div class="nm">${esc(fileName)}</div>${fileSize > 0 ? `<div class="sz">${bytes(fileSize)}</div>` : ''}</div>
+      <button class="btn sm" id="lb-sh">${icon('share', 14)}分享</button>
+      <a class="btn sm" href="/api/drive/download?path=${encodeURIComponent(filePath)}">${icon('download', 14)}下载</a>
+      <button class="iconbtn" id="lb-x" title="关闭">${icon('x', 18, '', 2.2)}</button>
+    </div>
+    <div class="lb-stage" id="lb-st"><img src="${url}" alt="${esc(fileName)}"></div>`;
+  document.body.appendChild(el);
+  $('#lb-x', el).onclick = () => el.remove();
+  $('#lb-st', el).onclick = (ev) => { if (ev.target.id === 'lb-st') el.remove(); };
+  $('#lb-sh', el).onclick = () => { el.remove(); GB.shareFile(filePath, fileName, fileSize); };
+};
+
+function openEntry(e) {
+  if (e.dir) go('#/drive/' + encodeURIComponent(e.path));
+  else if (isImg(e.name)) GB.previewImg(e.path, e.name, e.size);
+  else window.location.href = '/api/drive/download?path=' + encodeURIComponent(e.path);
+}
 function entryActions(e) {
   const a = [];
   if (e.dir) a.push({ icon: 'folder', label: '打开', run: () => openEntry(e) });
   else {
-    a.push({ icon: 'download', label: '下载', run: () => openEntry(e) });
+    if (isImg(e.name)) a.push({ icon: 'image', label: '预览图片', run: () => GB.previewImg(e.path, e.name, e.size) });
+    a.push({ icon: 'download', label: '下载', run: () => { window.location.href = '/api/drive/download?path=' + encodeURIComponent(e.path); } });
     a.push({ icon: 'share', label: '分享链接…', run: () => GB.shareFile(e.path, e.name, e.size) });
   }
   if (!e.dir && e.kind === 'archive' && e.job_id) a.push({ icon: 'restore', label: '还原到服务器…', run: () => GB.restore(e.job_id, e.name) });
@@ -697,15 +726,21 @@ function entryActions(e) {
   if (e.dir && e.agent_id) a.push({ icon: 'server', label: '查看服务器', run: () => go('#/agents/' + e.agent_id) });
   a.push({ icon: 'link', label: '复制路径', run: () => copyText((S.storage?.root || 'GBackup') + '/' + e.path) });
   a.push('-');
-  a.push({ icon: 'trash', label: e.dir ? '删除文件夹…' : '删除…', danger: true, run: () => deleteEntry(e) });
+  a.push({ icon: 'trash', label: e.dir ? '移入回收站…' : '移入回收站', danger: true, run: () => deleteEntry(e) });
   return a;
 }
 async function deleteEntry(e) {
   const ok = await confirmDlg(e.dir
-    ? { title: '删除整个文件夹？', body: `会永久删除 <b>${esc(e.label || e.name)}</b> 里的全部快照（${e.size >= 0 ? bytes(e.size) : '大小未知'}），无法恢复。`, ok: '删除', danger: true, requireText: e.name }
-    : { title: '删除这个文件？', body: `<span class="mono">${esc(e.name)}</span><br>${bytes(e.size)} · 永久删除，无法恢复。`, ok: '删除', danger: true });
+    ? { title: '移入回收站？', body: `<b>${esc(e.label || e.name)}</b> 将被移入回收站（${e.size >= 0 ? bytes(e.size) : '大小未知'}），保留期满前可随时恢复。`, ok: '移入回收站', danger: true }
+    : { title: '移入回收站？', body: `<span class="mono">${esc(e.name)}</span><br>${bytes(e.size)} · 保留期满前可在回收站随时恢复。`, ok: '移入回收站', danger: true });
   if (!ok) return;
-  try { await api('POST', '/api/drive/delete', { path: e.path }); toast('已删除'); DV.sel = null; loadDir(); loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); }); }
+  try {
+    const r = await api('POST', '/api/drive/delete', { path: e.path, dir: !!e.dir, size: e.size > 0 ? e.size : 0 });
+    toast(`已移入回收站（保留 ${r.trash_days || 14} 天）`);
+    DV.sel = null; loadDir();
+    loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
+    GET('/api/overview').then(updateTop).catch(() => {});
+  }
   catch (err) { toast(err.message, 'error'); }
 }
 function drawInspector() {
@@ -713,11 +748,12 @@ function drawInspector() {
   const e = DV.entries.find(x => x.path === DV.sel);
   lay.classList.toggle('insp', !!e);
   if (!e) { box.innerHTML = ''; return; }
-  const kind = e.dir ? (e.job_id ? '任务文件夹' : e.agent_id ? '服务器文件夹' : '文件夹') : e.kind === 'archive' ? (e.encrypted ? '加密备份快照' : '备份快照') : e.kind === 'checksum' ? 'SHA-256 校验文件' : '文件';
+  const img = !e.dir && isImg(e.name);
+  const kind = e.dir ? (e.job_id ? '任务文件夹' : e.agent_id ? '服务器文件夹' : '文件夹') : img ? '图片文件' : e.kind === 'archive' ? (e.encrypted ? '加密备份快照' : '备份快照') : e.kind === 'checksum' ? 'SHA-256 校验文件' : '文件';
   const kv = (k, v) => `<div class="kv"><span class="k muted">${k}</span><span class="v" style="color:var(--label)">${v}</span></div>`;
   box.innerHTML = `<div class="card inspector">
     <div class="row" style="justify-content:flex-end;margin:-8px -8px 0 0"><button class="iconbtn" id="in-x" title="关闭">${icon('x', 15, '', 2.2)}</button></div>
-    <div class="big">${entryIcon(e, 96)}</div>
+    ${img ? `<img class="insp-thumb" id="in-img" src="/api/drive/preview?path=${encodeURIComponent(e.path)}" alt="${esc(e.name)}">` : `<div class="big">${entryIcon(e, 96)}</div>`}
     <h3>${esc(e.label || e.name)}</h3><div class="kind">${kind}</div>
     <div class="props">
       ${kv('大小', e.size >= 0 ? bytes(e.size) : '—')}
@@ -727,13 +763,14 @@ function drawInspector() {
       ${e.encrypted ? kv('加密', 'AES-256') : ''}
     </div>
     <div class="acts">
-      ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `<a class="btn pri" href="/api/drive/download?path=${encodeURIComponent(e.path)}">${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享链接</button>`}
+      ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `${img ? `<button class="btn pri" data-a="preview">${icon('image', 15)}查看大图</button>` : ''}<a class="btn ${img ? '' : 'pri'}" href="/api/drive/download?path=${encodeURIComponent(e.path)}">${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享链接</button>`}
       ${!e.dir && e.kind === 'archive' && e.job_id ? `<button class="btn" data-a="restore">${icon('restore', 15)}还原到服务器</button>` : ''}
       ${e.dir && e.job_id ? `<button class="btn" data-a="job">${icon('stack', 15)}查看任务</button>` : ''}
-      <button class="btn red" data-a="del">${icon('trash', 15)}删除</button>
+      <button class="btn red" data-a="del">${icon('trash', 15)}移入回收站</button>
     </div></div>`;
   $('#in-x', box).onclick = () => { DV.sel = null; $$('#dv-files [data-p]').forEach(x => x.classList.remove('picked')); drawInspector(); };
-  $$('[data-a]', box).forEach(b => b.onclick = () => ({ open: () => openEntry(e), share: () => GB.shareFile(e.path, e.name, e.size), restore: () => GB.restore(e.job_id, e.name), job: () => go('#/jobs/' + e.job_id), del: () => deleteEntry(e) })[b.dataset.a]());
+  const im = $('#in-img', box); if (im) im.onclick = () => GB.previewImg(e.path, e.name, e.size);
+  $$('[data-a]', box).forEach(b => b.onclick = () => ({ open: () => openEntry(e), preview: () => GB.previewImg(e.path, e.name, e.size), share: () => GB.shareFile(e.path, e.name, e.size), restore: () => GB.restore(e.job_id, e.name), job: () => go('#/jobs/' + e.job_id), del: () => deleteEntry(e) })[b.dataset.a]());
 }
 function drawExtra() {
   const box = $('#dv-extra'); if (!box) return;
@@ -748,6 +785,66 @@ function drawExtra() {
       <div class="list">${s.largest.map(f => `<div class="li go" data-lp="${esc(f.path)}"><div class="lead-ic">${DOC(f.name, 26)}</div><div class="grow"><div class="t ell" style="font-size:var(--fs-base)">${esc(f.name)}</div><div class="s">${fmt(f.mtime)}</div></div><span class="small num">${bytes(f.size)}</span></div>`).join('')}</div></div>
   </div>`;
   $$('[data-lp]', box).forEach(n => n.onclick = () => { const p = n.dataset.lp; const dir = p.split('/').slice(0, -1).join('/'); DV.pendingSel = p; go('#/drive' + (dir ? '/' + encodeURIComponent(dir) : '')); });
+}
+
+// ================= trash =================
+async function pageTrash(el) {
+  let data = await GET('/api/trash');
+  const draw = () => {
+    const items = data.items || [];
+    const days = data.trash_days || 14;
+    const presets = [7, 14, 30, 90];
+    const leftText = (exp) => {
+      if (!valid(exp)) return '';
+      const d = Math.ceil((new Date(exp) - Date.now()) / 86400000);
+      return d <= 0 ? '即将自动清理' : `${d} 天后自动清理`;
+    };
+    el.innerHTML = `<div class="page">
+      <div class="ph"><div><h1>回收站</h1><div class="sub">删除的文件默认保留 ${days} 天，到期后自动彻底清理</div></div>
+        <div class="acts">${items.length ? `<button class="btn red" id="tr-empty">${icon('trash', 15)}清空回收站</button>` : ''}</div></div>
+      <div class="card pad" style="margin-bottom:20px">
+        <div class="row wrap" style="gap:12px">
+          <div class="grow" style="min-width:200px"><div style="font-weight:600">自动清理保留时长</div><div class="xs muted">新移入回收站的文件将保留设定天数</div></div>
+          <div class="seg" id="tr-pre">${presets.map(n => `<button type="button" data-d="${n}" class="${days === n ? 'on' : ''}">${n} 天</button>`).join('')}</div>
+          <div class="row" style="gap:6px"><input class="inp num" id="tr-days" type="number" min="1" max="3650" value="${days}" style="width:76px;text-align:center"><span class="small muted">天</span><button class="btn sm pri" id="tr-save">保存</button></div>
+        </div>
+      </div>
+      ${items.length ? `<div class="list">${items.map(it => `<div class="li">
+        <div class="lead-ic">${it.dir ? FOLDER(28) : DOC(it.name, 26)}</div>
+        <div class="grow">
+          <div class="t ell">${esc(it.name)}</div>
+          <div class="s ell">原位置 ${esc(it.orig_path)}${it.size > 0 ? ' · ' + bytes(it.size) : ''} · ${leftText(it.expires_at)}</div>
+        </div>
+        <div class="end">
+          <button class="btn sm" data-tr-res="${esc(it.id)}">${icon('restore', 13)}恢复</button>
+          <button class="iconbtn sm" title="彻底删除" data-tr-del="${esc(it.id)}">${icon('trash', 15)}</button>
+        </div></div>`).join('')}</div>` :
+      `<div class="card empty"><div class="art">${ficon('archive', 28)}</div><h4>回收站是空的</h4><p>在云盘删除的文件会暂存在这里，保留期内随时可以恢复。</p></div>`}
+    </div>`;
+    const saveDays = async (n, btn) => {
+      n = Math.max(1, Math.min(3650, parseInt(n, 10) || 14));
+      try { await busy(btn, () => api('PUT', '/api/settings', { trash_days: n })); data.trash_days = n; toast(`回收站保留时长已设为 ${n} 天`); draw(); }
+      catch (e) { toast(e.message, 'error'); }
+    };
+    $$('#tr-pre button').forEach(b => b.onclick = () => saveDays(b.dataset.d));
+    $('#tr-save').onclick = (e) => saveDays($('#tr-days').value, e.currentTarget);
+    const emp = $('#tr-empty');
+    if (emp) emp.onclick = async (e) => {
+      if (!await confirmDlg({ title: '清空回收站？', body: `将永久删除回收站中的全部 ${items.length} 个项目，无法恢复。`, ok: '清空', danger: true })) return;
+      try { await busy(e.currentTarget, () => api('POST', '/api/trash/empty')); data.items = []; toast('回收站已清空'); draw(); GET('/api/overview').then(updateTop).catch(() => {}); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+    $$('[data-tr-res]').forEach(b => b.onclick = async () => {
+      try { await busy(b, () => api('POST', `/api/trash/${b.dataset.trRes}/restore`)); data.items = data.items.filter(x => x.id !== b.dataset.trRes); toast('已恢复到原位置'); draw(); S.storage = null; GET('/api/overview').then(updateTop).catch(() => {}); }
+      catch (err) { toast(err.message, 'error'); }
+    });
+    $$('[data-tr-del]').forEach(b => b.onclick = async () => {
+      if (!await confirmDlg({ title: '彻底删除？', body: '此操作会永久删除该文件，无法恢复。', ok: '彻底删除', danger: true })) return;
+      try { await api('DELETE', `/api/trash/${b.dataset.trDel}`); data.items = data.items.filter(x => x.id !== b.dataset.trDel); toast('已彻底删除'); draw(); S.storage = null; GET('/api/overview').then(updateTop).catch(() => {}); }
+      catch (err) { toast(err.message, 'error'); }
+    });
+  };
+  draw();
 }
 
 // ================= agents =================
@@ -1314,14 +1411,13 @@ async function pageSettings(el) {
   const initTab = S.jumpTo || S.setTab || 'drive';
   S.jumpTo = null;
   el.innerHTML = `<div class="page">
-    <div class="ph"><div><h1>设置</h1><div class="sub">按分类管理存储、外链、AI 助手与安全选项</div></div></div>
+    <div class="ph"><div><h1>设置</h1></div></div>
     <div class="set-layout">
-      <div class="set-nav">${groups.map(g => `<div class="set-grp"><div class="set-grp-t">${g.title}</div><div class="list">${g.items.map(([k, l, ic, c, ok]) => `<div class="li ${k === initTab ? 'on' : ''}" data-s="${k}"><span class="sq-ic tile-ic ${c}">${ficon(ic, 16)}</span><span class="grow" style="font-size:var(--fs-base);font-weight:500">${l}</span>${ok ? '<span class="sdot" title="已配置"></span>' : ''}</div>`).join('')}</div></div>`).join('')}</div>
+      <div class="set-nav">${groups.map(g => `<div class="set-grp"><div class="set-grp-t">${g.title}</div><div class="list">${g.items.map(([k, l, ic, c, ok]) => `<div class="li ${k === initTab ? 'on' : ''}" data-s="${k}"><span class="sq-ic tile-ic ${c}">${ficon(ic, 15)}</span><span class="grow" style="font-size:var(--fs-base);font-weight:500">${l}</span>${ok ? '<span class="sdot" title="已配置"></span>' : ''}</div>`).join('')}</div></div>`).join('')}</div>
       <div>
         ${s.dev_remote ? `<div class="note warn" style="margin-bottom:20px">${icon('alert', 16)}<div>开发模式：备份写入本地目录 <code>${esc(s.dev_remote)}</code>（GB_DEV_REMOTE），Google Drive 设置不生效。</div></div>` : ''}
         <section class="set-sec" id="s-drive">
           <h2>Google Drive ${driveOK ? '<span class="pill green">已连接</span>' : '<span class="pill orange">未完成</span>'}</h2>
-          <p class="lead">使用 Google Workspace 服务账号写入共享云端硬盘：令牌不会过期，也不依赖任何员工的个人账号。</p>
           <div class="card pad stack">
             <details class="more" ${s.sa_email ? '' : 'open'}><summary>${icon('right', 14, '', 2.2)}如何获取服务账号（约 5 分钟）</summary>
               <ol class="steps">
@@ -1346,7 +1442,6 @@ async function pageSettings(el) {
         </section>
         <section class="set-sec" id="s-ai">
           <h2>AI 助手 ${s.ai_ready ? '<span class="pill green">已配置</span>' : ''}</h2>
-          <p class="lead">填入你自己的 API Key。助手能查看服务器、任务、日志和云盘空间，帮你分析失败原因、设计备份方案；任何改动都会先让你确认。Key 只保存在面板服务器上。</p>
           <div class="card pad stack">
             <div class="field"><label>接口类型</label><div class="seg" id="aip"><button data-v="openai">OpenAI</button><button data-v="anthropic">Anthropic Claude</button><button data-v="openai_compat">OpenAI 兼容</button></div><div class="help" id="aip-h"></div></div>
             <div class="f2">
@@ -1359,8 +1454,7 @@ async function pageSettings(el) {
           </div>
         </section>
         <section class="set-sec" id="s-enc">
-          <h2>加密 ${s.has_enc_password ? '<span class="pill green">已开启</span>' : ''}</h2>
-          <p class="lead">开启加密的任务会在服务器本地用 AES-256 加密后再上传，Google 无法读取内容。</p>
+          <h2>数据加密 ${s.has_enc_password ? '<span class="pill green">已开启</span>' : ''}</h2>
           <div class="card pad stack">
             <div class="note warn">${ficon('alert', 16)}<div><b>请务必另外保存这个密码。</b>面板丢失后也能手动解密：<br><code>openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in 文件.enc | zstd -d | tar -x</code></div></div>
             <div class="f2" style="max-width:560px">
@@ -1373,8 +1467,7 @@ async function pageSettings(el) {
           </div>
         </section>
         <section class="set-sec" id="s-notify">
-          <h2>通知</h2>
-          <p class="lead">备份失败时总会通知你。</p>
+          <h2>告警通知</h2>
           <div class="card pad stack">
             <div class="f2">
               <div class="field"><label>Telegram Bot Token</label><input class="inp mono" id="tg-t" value="${esc(s.tg_token)}" placeholder="123456:ABC-DEF…"></div>
@@ -1396,12 +1489,10 @@ async function pageSettings(el) {
         </section>
         <section class="set-sec" id="s-shares">
           <h2>外链分享 ${shares.length ? `<span class="pill blue">${shares.length} 条</span>` : ''}</h2>
-          <p class="lead">在「云盘」或任务快照列表里点「分享」即可生成公开链接或带提取码的分享页，别人可直接查看或下载。</p>
           <div id="shares-box"></div>
         </section>
         <section class="set-sec" id="s-security">
           <h2>管理员密码</h2>
-          <p class="lead">修改登录 GBackup 控制面板的管理员密码。</p>
           <div class="card pad stack">
             <div class="f2" style="max-width:560px">
               <div class="field full"><label>当前密码</label><input class="inp" type="password" id="pw0" autocomplete="current-password"></div>

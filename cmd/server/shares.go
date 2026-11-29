@@ -189,8 +189,15 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	}
-	if r.URL.Query().Get("inline") == "1" && strings.HasSuffix(name, ".sha256") {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if r.URL.Query().Get("inline") == "1" {
+		if strings.HasSuffix(name, ".sha256") {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		} else if ct := imageContentType(name); ct != "" {
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Cache-Control", "private, max-age=300")
+		} else {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
@@ -257,8 +264,11 @@ function docSvg(name){
     if (d.expired) { box.innerHTML = '<div class="ic">' + docSvg(d.name) + '</div><h1>' + esc(d.name) + '</h1><div class="meta">该分享链接已过期</div>'; return; }
     const exp = d.expires_at && !String(d.expires_at).startsWith('0001') ? '有效期至 ' + new Date(d.expires_at).toLocaleString('zh-CN') : '长期有效';
     const isSha = /\.sha256$/.test(d.name);
+    const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(d.name);
+    const urlCode = new URLSearchParams(location.search).get('code') || '';
+    const imgUrl = '/s/' + encodeURIComponent(id) + '/download?inline=1' + (urlCode ? '&code=' + encodeURIComponent(urlCode) : '');
     box.innerHTML = '<div class="brand">GBackup 文件分享</div>'
-      + '<div class="ic">' + docSvg(d.name) + '</div>'
+      + (isImg && (!d.need_code || urlCode) ? '<div style="margin:0 auto 16px"><img src="' + imgUrl + '" style="max-width:100%;max-height:260px;border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.1);display:block;margin:0 auto" alt=""></div>' : '<div class="ic">' + docSvg(d.name) + '</div>')
       + '<h1>' + esc(d.name) + '</h1>'
       + '<div class="meta"><span class="pill">' + bytes(d.size) + '</span><span class="pill">' + esc(exp) + '</span>' + (d.encrypted ? '<span class="pill orange">AES-256 加密</span>' : '') + '</div>'
       + (d.need_code ? '<input class="inp" id="code" placeholder="请输入提取码" autocomplete="off" autofocus>' : '')
@@ -266,7 +276,6 @@ function docSvg(name){
       + '<button class="btn" id="dl">下载文件</button>'
       + (isSha ? '<button class="btn sec" id="pv">在线查看校验内容</button><div id="pvb"></div>' : '')
       + (d.encrypted ? '<div class="note">此备份已使用 AES-256 加密，下载后需使用加密密码解密：<br><code>openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in ' + esc(d.name) + ' | zstd -d | tar -x</code></div>' : '');
-    const urlCode = new URLSearchParams(location.search).get('code') || '';
     if (d.need_code && urlCode) { const ci = document.getElementById('code'); if (ci) ci.value = urlCode; }
     const getCode = () => (document.getElementById('code')?.value || '').trim();
     const showErr = m => { const e = document.getElementById('err'); e.textContent = m; e.style.display = m ? '' : 'none'; };

@@ -27,10 +27,11 @@ type Settings struct {
 	NotifyOffline bool   `json:"notify_offline"`
 	PasswordHash  string `json:"password_hash"`
 	PublicURL     string `json:"public_url"`
-	AIProvider    string `json:"ai_provider"` // anthropic | openai
+	AIProvider    string `json:"ai_provider"` // openai | anthropic | openai_compat
 	AIBaseURL     string `json:"ai_base_url"`
 	AIKey         string `json:"ai_key"`
 	AIModel       string `json:"ai_model"`
+	TrashDays     int    `json:"trash_days"` // days to keep deleted files in trash (default 14)
 }
 
 type Agent struct {
@@ -105,12 +106,24 @@ type Share struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type TrashItem struct {
+	ID        string    `json:"id"`
+	OrigPath  string    `json:"orig_path"`
+	TrashPath string    `json:"trash_path"`
+	Name      string    `json:"name"`
+	Dir       bool      `json:"dir"`
+	Size      int64     `json:"size"`
+	DeletedAt time.Time `json:"deleted_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type State struct {
 	Settings Settings            `json:"settings"`
 	Agents   []*Agent            `json:"agents"`
 	Jobs     []*Job              `json:"jobs"`
 	Runs     []*Run              `json:"runs"`
 	Shares   []*Share            `json:"shares,omitempty"`
+	Trash    []*TrashItem        `json:"trash,omitempty"`
 	Sessions map[string]*Session `json:"sessions"`
 }
 
@@ -142,6 +155,9 @@ func OpenStore(dir string) (*Store, error) {
 	}
 	if st.S.Settings.RootFolder == "" {
 		st.S.Settings.RootFolder = "GBackup"
+	}
+	if st.S.Settings.TrashDays <= 0 {
+		st.S.Settings.TrashDays = 14
 	}
 	return st, nil
 }
