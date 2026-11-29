@@ -380,9 +380,12 @@ func (s *Server) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	if cf.Provider == "anthropic" {
+	switch cf.Provider {
+	case "anthropic":
 		err = s.chatAnthropic(ctx, cf, req.Messages, emit)
-	} else {
+	case "openai":
+		err = s.chatOpenAIResponses(ctx, cf, req.Messages, emit)
+	default:
 		err = s.chatOpenAI(ctx, cf, req.Messages, emit)
 	}
 	if err != nil {
@@ -501,7 +504,112 @@ func friendlyAIError(err error) error {
 	return errors.New(msg)
 }
 
-// ---------- OpenAI-compatible (DeepSeek / Qwen / Kimi / OpenRouter / OpenAI …) ----------
+// ---------- OpenAI official (/v1/responses, supports GPT-6/GPT-5 reasoning + tools) ----------
+
+func (s *Server) chatOpenAIResponses(ctx context.Context, cf aiConf, history []chatMsg, emit func(map[string]any)) error {
+	var tools []map[string]any
+	for _, t := range aiTools {
+		schema := map[string]any{"type": "object", "properties": t.Props}
+		if len(t.Req) > 0 {
+			schema["required"] = t.Req
+		}
+		tools = append(tools, map[string]any{
+			"type":        "function",
+			"name":        t.Name,
+			"description": t.Desc,
+			"parameters":  schema,
+		})
+	}
+	var input []any
+	for _, m := range history {
+		if strings.TrimSpace(m.Content) == "" {
+			continue
+		}
+		role := "user"
+		if m.Role == "assistant" {
+			role = "assistant"
+		}
+		input = append(input, map[string]any{"role": role, "content": m.Content})
+	}
+	cl := &http.Client{Timeout: 3 * time.Minute}
+	prevID := ""
+	for step := 0; step < maxAISteps; step++ {
+		payload := map[string]any{
+			"model":        cf.Model,
+			"instructions": s.aiSystemPrompt(),
+			"input":        input,
+			"tools":        tools,
+		}
+		if prevID != "" {
+			payload["previous_response_id"] = prevID
+		}
+		body, _ := json.Marshal(payload)
+		req, _ := http.NewRequestWithContext(ctx, "POST", cf.BaseURL+"/responses", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+cf.Key)
+		resp, err := cl.Do(req)
+		if err != nil {
+			return fmt.Errorf("无法连接 %s：%v", cf.BaseURL, err)
+		}
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			msg := string(rb)
+			if len(msg) > 400 {
+				msg = truncHeadUTF8(msg, 400)
+			}
+			return fmt.Errorf("AI 接口返回 %s：%s", resp.Status, msg)
+		}
+		var rr struct {
+			ID     string `json:"id"`
+			Output []struct {
+				Type      string `json:"type"`
+				CallID    string `json:"call_id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+				Content   []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal(rb, &rr); err != nil {
+			return errors.New("AI 接口返回了无法解析的内容")
+		}
+		prevID = rr.ID
+		var nextInput []any
+		for _, item := range rr.Output {
+			switch item.Type {
+			case "message":
+				for _, c := range item.Content {
+					if strings.TrimSpace(c.Text) != "" {
+						emit(map[string]any{"t": "text", "text": c.Text})
+					}
+				}
+			case "function_call":
+				emit(map[string]any{"t": "step", "label": aiToolLabel(item.Name), "tool": item.Name})
+				args := item.Arguments
+				if args == "" {
+					args = "{}"
+				}
+				res := s.execAITool(ctx, item.Name, json.RawMessage(args), emit)
+				nextInput = append(nextInput, map[string]any{
+					"type":    "function_call_output",
+					"call_id": item.CallID,
+					"output":  res,
+				})
+			}
+		}
+		if len(nextInput) == 0 {
+			return nil
+		}
+		input = nextInput
+	}
+	emit(map[string]any{"t": "text", "text": "（步骤太多，先停在这里。可以继续追问。）"})
+	return nil
+}
+
+// ---------- OpenAI-compatible (DeepSeek / Qwen / Kimi / OpenRouter …) ----------
 
 func (s *Server) chatOpenAI(ctx context.Context, cf aiConf, history []chatMsg, emit func(map[string]any)) error {
 	var tools []map[string]any
@@ -619,9 +727,12 @@ func (s *Server) handleTestAI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hist := []chatMsg{{Role: "user", Content: "连接测试：请不要调用任何工具，只用一句话回复「连接正常」并说出你是什么模型。"}}
-	if cf.Provider == "anthropic" {
+	switch cf.Provider {
+	case "anthropic":
 		err = s.chatAnthropic(ctx, cf, hist, collect)
-	} else {
+	case "openai":
+		err = s.chatOpenAIResponses(ctx, cf, hist, collect)
+	default:
 		err = s.chatOpenAI(ctx, cf, hist, collect)
 	}
 	if err != nil {
