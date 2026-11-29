@@ -1652,8 +1652,7 @@ function renderChat(scroll, silent = false) {
         <button class="iconbtn" onclick="GB.toggleAI(false)" title="关闭">${icon('x', 16, '', 2.2)}</button></div>
       <div class="cw-body" id="cw-b"></div>
       <div class="cw-foot"><div class="cw-input"><textarea id="cw-in" rows="1" placeholder="问点什么…"></textarea>
-        <button class="send" id="cw-act"></button></div>
-        <div class="cw-hint">Enter 发送 · Shift+Enter 换行 · 修改操作都需要你确认</div></div>`;
+        <button class="send" id="cw-act"></button></div></div>`;
     b = $('#cw-b', w);
     const ta = $('#cw-in', w);
     ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; if (!AI.busy) $('#cw-act', w).disabled = !ta.value.trim(); };
