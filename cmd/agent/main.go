@@ -192,9 +192,12 @@ func (a *Agent) loop() {
 		resp.Body.Close()
 		backoff = time.Second
 		for _, t := range pr.Tasks {
-			if t.Type == "fs" {
+			switch t.Type {
+			case "fs":
 				go a.handleFS(t)
-			} else {
+			case "inspect":
+				go a.handleInspect(t)
+			default:
 				a.work <- t
 			}
 		}

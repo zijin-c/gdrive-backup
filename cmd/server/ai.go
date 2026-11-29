@@ -51,6 +51,8 @@ var aiTools = []aiTool{
 	{Name: "browse_server", Desc: "列出某台在线服务器上某个目录的内容（只读），用于了解服务器上有哪些需要备份的数据。", Props: map[string]any{
 		"agent_id": map[string]any{"type": "string"},
 		"path":     map[string]any{"type": "string", "description": "绝对路径，如 /var/www"}}, Req: []string{"agent_id", "path"}, Label: "浏览服务器目录"},
+	{Name: "inspect_server", Desc: "只读巡检某台在线服务器：查看正在运行的 Docker 容器及挂载卷路径、运行中的 systemd 服务、监听端口进程、内存/负载以及常见数据目录，用于识别各个服务并定制单独的备份方案。", Props: map[string]any{
+		"agent_id": map[string]any{"type": "string"}}, Req: []string{"agent_id"}, Label: "巡检服务器服务"},
 	{Name: "list_snapshots", Desc: "列出某个任务在 Google Drive 上的快照（文件名、大小、时间）。", Props: map[string]any{
 		"job_id": map[string]any{"type": "string"}}, Req: []string{"job_id"}, Label: "查询云端快照"},
 	{Name: "get_storage", Desc: "获取云盘空间：总容量、已用、剩余（共享云端硬盘可能没有总容量上限）、备份占用，以及按服务器、按任务的占用排行和最大的快照。", Props: map[string]any{}, Label: "查看云盘空间"},
@@ -58,7 +60,7 @@ var aiTools = []aiTool{
 action 取值与 params：
 - run_job: {job_id}
 - set_job_enabled: {job_id, enabled}
-- create_job: {agent_id, name, paths[], excludes[], schedule{kind: daily|hourly|weekly|manual, every, time:"HH:MM", weekday:0-6}, keep_last, compression: zstd|gzip|none, encrypt, db_type: ""|mysql|postgres|custom, db_names, db_args, pre_cmd, post_cmd}（用户会在编辑器里检查后保存）
+- create_job: {agent_id, name, folder（可选，留空自动放入 VPS/服务器名/任务名）, paths[], excludes[], schedule{kind: daily|hourly|weekly|manual, every, time:"HH:MM", weekday:0-6}, keep_last, compression: zstd|gzip|none, low_resource（布尔，小配置/跑业务服务器推荐 true）, encrypt, db_type: ""|mysql|postgres|custom, db_names, db_args, pre_cmd, post_cmd}（用户会在编辑器里检查后保存）
 - update_job: {job_id, 以及要修改的字段（同 create_job）}（用户会在编辑器里检查后保存）
 - delete_job: {job_id}
 - restore_snapshot: {job_id, snapshot, target（以 / 开头的目录，推荐新目录）, agent_id（可选，默认原服务器）}`,
@@ -88,7 +90,7 @@ func (s *Server) aiSystemPrompt() string {
 - 先用工具查询真实数据再回答，不要编造 id、路径或数字。
 - 任何会改变系统的操作（运行、创建、修改、暂停、删除任务、还原）都通过 propose_action 提给用户确认；一次回复里可以提多个。不要说「已经帮你执行了」。
 - 分析失败时读取日志，指出具体原因和可操作的修复办法（命令、配置）。
-- 设计备份方案时，先浏览服务器目录（如 /etc /var/www /opt /home /srv /root /var/lib/docker/volumes），根据已安装的工具判断数据库；排除 node_modules、缓存、日志等无用数据；推荐合理的计划和保留份数。
+- 设计备份方案或用户询问服务器跑了哪些服务时，先调用 inspect_server 只读巡检运行中的 Docker 容器（及挂载卷）、systemd 服务和监听端口，再按需用 browse_server 查看具体目录；排除 node_modules、缓存、日志等无用数据；对低配置或跑线上业务的服务器推荐开启 low_resource（低资源占用模式）。
 - 回答简洁、直接，用用户使用的语言。可以用 Markdown（列表、粗体、行内代码、代码块、表格）。不要使用 emoji。
 - 绝不输出任何令牌、密钥或密码。
 
@@ -208,6 +210,24 @@ func (s *Server) execAITool(ctx context.Context, name string, raw json.RawMessag
 			}
 		}
 		return res.Path + "\n" + strings.Join(lines, "\n")
+
+	case "inspect_server":
+		id := str("agent_id")
+		s.st.mu.Lock()
+		a := s.st.Agent(id)
+		online := a != nil && isOnline(a)
+		s.st.mu.Unlock()
+		if !online {
+			return `{"error":"服务器不存在或不在线"}`
+		}
+		res, err := s.callRPC(ctx, id, &proto.Task{Type: "inspect"})
+		if err != nil {
+			return out(map[string]string{"error": err.Error() + "（如果该服务器 Agent 还是旧版本，请先重新执行安装命令升级 Agent）"})
+		}
+		if res.Text == "" {
+			return `{"error":"未获取到巡检结果（请确认该服务器 Agent 已升级到最新版本）"}`
+		}
+		return res.Text
 
 	case "list_snapshots":
 		folder, ok := s.jobFolder(str("job_id"))

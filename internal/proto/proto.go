@@ -86,8 +86,9 @@ type FSEntry struct {
 
 type RPCResult struct {
 	Error   string    `json:"error,omitempty"`
-	Path    string    `json:"path"`
-	Entries []FSEntry `json:"entries"`
+	Path    string    `json:"path,omitempty"`
+	Entries []FSEntry `json:"entries,omitempty"`
+	Text    string    `json:"text,omitempty"`
 }
 
 var slugRe = regexp.MustCompile(`[^\p{L}\p{N}._-]+`)
