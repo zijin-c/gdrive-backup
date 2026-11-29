@@ -113,11 +113,32 @@ func runShell(ctx context.Context, lg *RunLog, label, script string) error {
 }
 
 func rcloneEnv(dc *proto.DriveConf, extra ...string) []string {
-	e := os.Environ()
+	e := append(os.Environ(), "RCLONE_CONFIG="+os.DevNull)
 	for k, v := range dc.Env {
 		e = append(e, k+"="+v)
 	}
 	return append(e, extra...)
+}
+
+func gentleCmd(low, useIO bool, name string, args ...string) *exec.Cmd {
+	if !low || runtime.GOOS != "linux" {
+		return exec.Command(name, args...)
+	}
+	var prefix []string
+	if useIO {
+		if _, err := exec.LookPath("ionice"); err == nil {
+			prefix = append(prefix, "ionice", "-c", "3")
+		}
+	}
+	if _, err := exec.LookPath("nice"); err == nil {
+		prefix = append(prefix, "nice", "-n", "19")
+	}
+	if len(prefix) == 0 {
+		return exec.Command(name, args...)
+	}
+	full := append(prefix[1:], name)
+	full = append(full, args...)
+	return exec.Command(prefix[0], full...)
 }
 
 func rclone(dc *proto.DriveConf, args ...string) *exec.Cmd {
@@ -397,38 +418,71 @@ func runBackup(t proto.Task, lg *RunLog) (string, int64, error) {
 	}
 
 	// tar
+	hasRoot := false
+	for _, s := range sources {
+		if s == "/" {
+			hasRoot = true
+			break
+		}
+	}
 	args := []string{"-cf", "-"}
 	if gnuTar() {
 		args = append(args, "--ignore-failed-read", "--warning=no-file-changed", "--warning=no-file-removed", "--warning=no-file-ignored")
+		if hasRoot {
+			args = append(args, "--one-file-system")
+		}
 		if runtime.GOOS == "windows" {
 			args = append(args, "--force-local")
 		}
 	}
+	seenEx := map[string]bool{}
+	addEx := func(ex string) {
+		if ex != "" && !seenEx[ex] {
+			seenEx[ex] = true
+			args = append(args, "--exclude="+ex)
+		}
+	}
 	for _, ex := range job.Excludes {
-		args = append(args, "--exclude="+ex)
+		addEx(ex)
+	}
+	if hasRoot {
+		// Always safeguard virtual/runtime filesystems and our own temp dir on rootfs snapshots.
+		for _, sysEx := range []string{"/proc", "/sys", "/dev", "/run", "/tmp", "/mnt", "/media", "/lost+found", tmp} {
+			addEx(sysEx)
+		}
 	}
 	args = append(args, sources...)
 	if hasDB {
 		args = append(args, "-C", tmp, "_databases")
 	}
-	stages := []*stage{{name: "tar", cmd: exec.Command("tar", args...), ok: []int{1}}}
+	low := job.LowResource
+	if low {
+		lg.Printf("已启用低资源占用模式（单核低优先级 + 空闲磁盘 I/O + 低内存缓冲）")
+	}
+	stages := []*stage{{name: "tar", cmd: gentleCmd(low, true, "tar", args...), ok: []int{1}}}
 
 	ext := ".tar"
 	switch job.Compression {
 	case "zstd":
 		if _, err := exec.LookPath("zstd"); err == nil {
-			stages = append(stages, &stage{name: "zstd", cmd: exec.Command("zstd", "-q", "-T0", "-6", "-c")})
+			zargs := []string{"-q", "-T0", "-6", "-c"}
+			if low {
+				zargs = []string{"-q", "-T1", "-1", "-c"}
+			}
+			stages = append(stages, &stage{name: "zstd", cmd: gentleCmd(low, false, "zstd", zargs...)})
 			ext += ".zst"
 			break
 		}
 		lg.Printf("⚠ 未安装 zstd，改用 gzip 压缩")
 		fallthrough
 	case "gzip":
-		gz := "gzip"
-		if _, err := exec.LookPath("pigz"); err == nil {
+		gz, lvl := "gzip", "-6"
+		if low {
+			lvl = "-1"
+		} else if _, err := exec.LookPath("pigz"); err == nil {
 			gz = "pigz"
 		}
-		stages = append(stages, &stage{name: gz, cmd: exec.Command(gz, "-6", "-c")})
+		stages = append(stages, &stage{name: gz, cmd: gentleCmd(low, false, gz, lvl, "-c")})
 		ext += ".gz"
 	}
 	if job.Encrypt {
@@ -438,7 +492,7 @@ func runBackup(t proto.Task, lg *RunLog) (string, int64, error) {
 		if _, err := exec.LookPath("openssl"); err != nil {
 			return "", 0, errors.New("启用了加密，但这台服务器没有安装 openssl")
 		}
-		enc := exec.Command("openssl", "enc", "-aes-256-cbc", "-salt", "-pbkdf2", "-iter", "100000", "-pass", "env:GB_ENC_KEY")
+		enc := gentleCmd(low, false, "openssl", "enc", "-aes-256-cbc", "-salt", "-pbkdf2", "-iter", "100000", "-pass", "env:GB_ENC_KEY")
 		enc.Env = append(os.Environ(), "GB_ENC_KEY="+t.EncKey)
 		stages = append(stages, &stage{name: "openssl", cmd: enc})
 		ext += ".enc"
@@ -447,10 +501,15 @@ func runBackup(t proto.Task, lg *RunLog) (string, int64, error) {
 	name := fmt.Sprintf("%s-%s%s", proto.Slug(job.Name), time.Now().Format("20060102-150405"), ext)
 	dest := proto.JoinRemote(dc.Remote, job.Folder, name)
 	rcArgs := []string{"rcat", dest, "--retries", "5", "--low-level-retries", "20", "--drive-chunk-size", "64M"}
+	if low {
+		rcArgs = []string{"rcat", dest, "--retries", "5", "--low-level-retries", "20", "--drive-chunk-size", "8M", "--buffer-size", "4M", "--transfers", "1"}
+	}
 	if job.BwLimit != "" {
 		rcArgs = append(rcArgs, "--bwlimit", job.BwLimit)
 	}
-	stages = append(stages, &stage{name: "rclone", cmd: rclone(dc, rcArgs...)})
+	rc := gentleCmd(low, false, "rclone", rcArgs...)
+	rc.Env = rcloneEnv(dc)
+	stages = append(stages, &stage{name: "rclone", cmd: rc})
 
 	names := make([]string, len(stages))
 	for i, s := range stages {

@@ -1415,7 +1415,7 @@ GB.editJob = async (id, preset = {}) => {
         <div class="field"><label>服务器</label><select class="sel" id="f-agent" ${id ? 'disabled' : ''}>${agents.map(a => `<option value="${a.id}" ${a.id === s.agent_id ? 'selected' : ''}>${esc(a.name)}${a.online ? '' : '（离线）'}</option>`).join('')}</select></div>
       </div></div>
       <div class="group"><div class="list-h">备份内容</div><div class="box stack">
-        <div class="field"><label>文件和目录<span class="grow"></span><button type="button" class="btn sm" id="f-br">${icon('folder', 14)}浏览服务器</button></label><div class="chips" id="paths"></div><div class="sugg" id="pp"></div></div>
+        <div class="field"><label>文件和目录<span class="grow"></span><button type="button" class="btn sm" id="f-full">${icon('server', 14)}一键整机快照</button><button type="button" class="btn sm" id="f-br">${icon('folder', 14)}浏览服务器</button></label><div class="chips" id="paths"></div><div class="sugg" id="pp"></div></div>
         <div class="field"><label>排除</label><div class="chips" id="excl"></div><div class="sugg" id="ep"></div><div class="help">tar 通配符，匹配文件或目录名。</div></div>
         <div class="field"><label>数据库</label>${seg('db', [['', '不备份'], ['mysql', 'MySQL'], ['postgres', 'PostgreSQL'], ['custom', '自定义命令']], s.db_type)}<div id="dbf"></div></div>
       </div></div>
@@ -1424,6 +1424,7 @@ GB.editJob = async (id, preset = {}) => {
         <div class="field"><label>云盘存放目录</label><input class="inp mono" id="f-folder" value="${esc(s.folder || '')}" placeholder="${esc((settings.backup_folder ? settings.backup_folder + '/' : '') + '服务器名/任务名（留空自动生成）')}"><div class="help">相对于云盘根目录 <code>${esc(settings.root_folder || 'GBackup')}</code>，例如 <code>VPS/Daisiki-年/opt</code></div></div>
         <div class="f2"><div class="field"><label>保留最近</label><div class="row"><div class="stepper"><button type="button" data-step="-1">−</button><input id="f-keep" value="${s.keep_last}" inputmode="numeric"><button type="button" data-step="1">+</button></div><span class="small muted">份快照</span></div></div>
           <div class="field"><label>压缩</label>${seg('comp', [['zstd', 'zstd'], ['gzip', 'gzip'], ['none', '不压缩']], s.compression)}</div></div>
+        <div class="opt"><div><div class="t">低资源占用模式</div><div class="d">单核低优先级压缩 + 空闲磁盘 I/O + 低内存缓冲，速度稍慢但不影响线上业务</div></div><label class="switch"><input type="checkbox" id="f-low" ${s.low_resource ? 'checked' : ''}><span></span></label></div>
         <div class="opt"><div><div class="t">AES-256 加密</div><div class="d">${settings.has_enc_password ? '上传前在服务器本地加密，Google 无法读取内容' : '先在「设置 → 加密」里设置密码'}</div></div><label class="switch"><input type="checkbox" id="f-enc" ${s.encrypt ? 'checked' : ''} ${settings.has_enc_password ? '' : 'disabled'}><span></span></label></div>
         <div class="opt"><div><div class="t">按计划自动运行</div><div class="d">关闭后只在手动点击时运行</div></div><label class="switch"><input type="checkbox" id="f-en" ${s.enabled ? 'checked' : ''}><span></span></label></div>
       </div></div>
@@ -1488,12 +1489,26 @@ GB.editJob = async (id, preset = {}) => {
     if (b.dataset.seg === 'comp') s.compression = v;
   });
   $$('[data-step]', d.el).forEach(b => b.onclick = () => { const i = E('#f-keep'); i.value = Math.max(1, Math.min(999, (+i.value || 0) + +b.dataset.step)); });
+  E('#f-full').onclick = () => {
+    if (!E('#f-name').value.trim()) E('#f-name').value = '整机快照';
+    s.paths = ['/'];
+    s.excludes = ['/proc', '/sys', '/dev', '/run', '/tmp', '/mnt', '/media', '/var/cache', '/var/tmp', '/lost+found', '/swapfile', '/swap.img', '*.log', '*.tmp', '.cache'];
+    s.compression = 'zstd';
+    s.low_resource = true;
+    E('#f-low').checked = true;
+    if (+E('#f-keep').value > 3) E('#f-keep').value = 3;
+    $$('[data-seg="comp"]', d.el).forEach(x => x.classList.toggle('on', x.dataset.v === 'zstd'));
+    chips('#paths', 'paths', '输入路径后回车');
+    chips('#excl', 'excludes', '输入规则后回车');
+    sugg();
+    toast('已套用整机快照配置，并自动开启低资源模式');
+  };
   E('#f-br').onclick = () => fileBrowser(E('#f-agent').value, s.paths[s.paths.length - 1] || '/', (picked) => { picked.forEach(p => !s.paths.includes(p) && s.paths.push(p)); chips('#paths', 'paths', '输入路径后回车'); sugg(); });
   const save = async (btn, run) => {
     const pi = $('#paths input', d.el).value.trim(); if (pi && !s.paths.includes(pi)) s.paths.push(pi);
     const ei = $('#excl input', d.el).value.trim(); if (ei && !s.excludes.includes(ei)) s.excludes.push(ei);
     readDB(); readSched();
-    const body = { ...s, name: E('#f-name').value.trim(), agent_id: E('#f-agent').value, folder: E('#f-folder').value.trim(), keep_last: +E('#f-keep').value || 7, encrypt: E('#f-enc').checked, enabled: E('#f-en').checked, bwlimit: E('#f-bw').value.trim(), pre_cmd: E('#f-pre').value, post_cmd: E('#f-post').value };
+    const body = { ...s, name: E('#f-name').value.trim(), agent_id: E('#f-agent').value, folder: E('#f-folder').value.trim(), keep_last: +E('#f-keep').value || 7, low_resource: E('#f-low').checked, encrypt: E('#f-enc').checked, enabled: E('#f-en').checked, bwlimit: E('#f-bw').value.trim(), pre_cmd: E('#f-pre').value, post_cmd: E('#f-post').value };
     if (!body.name) { const i = E('#f-name'); i.focus(); i.classList.remove('shake'); void i.offsetWidth; i.classList.add('shake'); return toast('请填写任务名称', 'error'); }
     try {
       const saved = await busy(btn, () => id ? api('PUT', '/api/jobs/' + id, body) : api('POST', '/api/jobs', body));

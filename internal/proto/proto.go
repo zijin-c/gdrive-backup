@@ -32,6 +32,7 @@ type JobSpec struct {
 	PreCmd      string   `json:"pre_cmd"`
 	PostCmd     string   `json:"post_cmd"`
 	BwLimit     string   `json:"bwlimit"`
+	LowResource bool     `json:"low_resource,omitempty"`
 }
 
 // Task is handed from server to agent through the poll endpoint.
