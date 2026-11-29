@@ -1702,7 +1702,7 @@ async function pageSettings(el) {
               <div class="help">需要超级管理员在 Admin 控制台「安全 → API 控制 → 全网域委派」中，为服务账号的 Client ID 授权 <code>https://www.googleapis.com/auth/drive</code>。</div></div>
             <div class="f2" style="max-width:560px">
               <div class="field"><label>根目录</label><input class="inp" id="root" value="${esc(s.root_folder)}" placeholder="GBackup"></div>
-              <div class="field"><label>服务器备份目录</label><input class="inp" id="bfold" value="${esc(s.backup_folder || '')}" placeholder="例如 VPS（留空放根目录）"></div>
+              <div class="field"><label>服务器备份目录</label><input class="inp" id="bfold" value="${esc(s.backup_folder ?? 'VPS')}" placeholder="VPS"></div>
             </div>
             <div id="dt"></div>
             <div class="row"><button class="btn pri" id="d-save">保存</button><button class="btn" id="d-test">测试连接</button></div>

@@ -157,6 +157,9 @@ func OpenStore(dir string) (*Store, error) {
 	if st.S.Settings.RootFolder == "" {
 		st.S.Settings.RootFolder = "GBackup"
 	}
+	if st.S.Settings.BackupFolder == "" {
+		st.S.Settings.BackupFolder = "VPS"
+	}
 	if st.S.Settings.TrashDays <= 0 {
 		st.S.Settings.TrashDays = 14
 	}
