@@ -65,6 +65,7 @@ const I = {
   archive: '<rect x="3.5" y="4.5" width="17" height="4.4" rx="1.4"/><path d="M5 8.9V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.9"/><path d="M9.6 13h4.8"/>',
   newchat: '<path d="M12.2 4.5H6.4a2.2 2.2 0 0 0-2.2 2.2v10.9a2.2 2.2 0 0 0 2.2 2.2h10.9a2.2 2.2 0 0 0 2.2-2.2v-5.8"/><path d="M17.2 4a1.85 1.85 0 0 1 2.6 2.6L12 14.4l-3.3.7.7-3.3Z"/>',
   chat: '<path d="M12 4.2c4.9 0 8.8 3.5 8.8 7.8s-3.9 7.8-8.8 7.8c-1.4 0-2.7-.3-3.9-.8l-4 1.2 1.1-3.4A7.4 7.4 0 0 1 3.2 12c0-4.3 3.9-7.8 8.8-7.8Z"/>',
+  share: '<path d="M12 3.8v11M8.2 7.4 12 3.6l3.8 3.8"/><path d="M5.2 12.2v6a2 2 0 0 0 2 2h9.6a2 2 0 0 0 2-2v-6"/>',
 };
 const IF = {
   home: '<path d="M11.2 3.5a1.3 1.3 0 0 1 1.6 0l8 6.4a1 1 0 0 1-.62 1.78H19v7.1a2 2 0 0 1-2 2h-3.1v-5.4a1.2 1.2 0 0 0-1.2-1.2h-1.4a1.2 1.2 0 0 0-1.2 1.2v5.4H7a2 2 0 0 1-2-2v-7.1H3.82a1 1 0 0 1-.62-1.78Z"/>',
@@ -90,6 +91,7 @@ const IF = {
   archive: '<rect x="3.2" y="4.2" width="17.6" height="4.6" rx="1.6"/><path d="M4.8 10h14.4v7.8a2.2 2.2 0 0 1-2.2 2.2H7a2.2 2.2 0 0 1-2.2-2.2Z"/><rect x="9.3" y="12.6" width="5.4" height="1.8" rx=".9" fill="#fff" fill-opacity=".85"/>',
   search: '<circle cx="10.8" cy="10.8" r="6.8" fill-opacity=".22"/><circle cx="10.8" cy="10.8" r="6.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="m15.8 15.8 4.4 4.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
   file: '<path d="M14.2 3.2H7.4a2.2 2.2 0 0 0-2.2 2.2v13.2a2.2 2.2 0 0 0 2.2 2.2h9.2a2.2 2.2 0 0 0 2.2-2.2V8Z"/><path d="M14 3.4V8h4.6" fill="#fff" fill-opacity=".4"/>',
+  share: '<path d="M12 3.8v10.5M8.2 7.4 12 3.6l3.8 3.8" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 12v6a2.2 2.2 0 0 0 2.2 2.2h9.6A2.2 2.2 0 0 0 19 18v-6" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>',
 };
 const icon = (n, s = 18, cls = '', sw) => {
   if (sw === 'fill') {
@@ -405,7 +407,6 @@ function showLogin() {
       <h1>登录 GBackup</h1>
       <p>管理你的服务器备份和云盘</p>
       <div class="pw"><input class="inp" type="password" id="pw" placeholder="管理员密码" autocomplete="current-password" autofocus><button class="go" id="lb" type="submit" disabled aria-label="登录">${icon('right', 18, '', 2.4)}</button></div>
-      <div class="foot">首次启动的初始密码会打印在服务端日志中，或由 GB_ADMIN_PASSWORD 指定</div>
     </form></div>`;
   const pw = $('#pw'), lb = $('#lb');
   pw.focus();
@@ -618,7 +619,10 @@ function openEntry(e) { if (e.dir) go('#/drive/' + encodeURIComponent(e.path)); 
 function entryActions(e) {
   const a = [];
   if (e.dir) a.push({ icon: 'folder', label: '打开', run: () => openEntry(e) });
-  else a.push({ icon: 'download', label: '下载', run: () => openEntry(e) });
+  else {
+    a.push({ icon: 'download', label: '下载', run: () => openEntry(e) });
+    a.push({ icon: 'share', label: '分享链接…', run: () => GB.shareFile(e.path, e.name, e.size) });
+  }
   if (!e.dir && e.kind === 'archive' && e.job_id) a.push({ icon: 'restore', label: '还原到服务器…', run: () => GB.restore(e.job_id, e.name) });
   if (e.dir && e.job_id) a.push({ icon: 'stack', label: '查看任务', run: () => go('#/jobs/' + e.job_id) });
   if (e.dir && e.agent_id) a.push({ icon: 'server', label: '查看服务器', run: () => go('#/agents/' + e.agent_id) });
@@ -654,13 +658,13 @@ function drawInspector() {
       ${e.encrypted ? kv('加密', 'AES-256') : ''}
     </div>
     <div class="acts">
-      ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `<a class="btn pri" href="/api/drive/download?path=${encodeURIComponent(e.path)}">${icon('download', 15, '', 2.2)}下载</a>`}
+      ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `<a class="btn pri" href="/api/drive/download?path=${encodeURIComponent(e.path)}">${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享链接</button>`}
       ${!e.dir && e.kind === 'archive' && e.job_id ? `<button class="btn" data-a="restore">${icon('restore', 15)}还原到服务器</button>` : ''}
       ${e.dir && e.job_id ? `<button class="btn" data-a="job">${icon('stack', 15)}查看任务</button>` : ''}
       <button class="btn red" data-a="del">${icon('trash', 15)}删除</button>
     </div></div>`;
   $('#in-x', box).onclick = () => { DV.sel = null; $$('#dv-files [data-p]').forEach(x => x.classList.remove('picked')); drawInspector(); };
-  $$('[data-a]', box).forEach(b => b.onclick = () => ({ open: () => openEntry(e), restore: () => GB.restore(e.job_id, e.name), job: () => go('#/jobs/' + e.job_id), del: () => deleteEntry(e) })[b.dataset.a]());
+  $$('[data-a]', box).forEach(b => b.onclick = () => ({ open: () => openEntry(e), share: () => GB.shareFile(e.path, e.name, e.size), restore: () => GB.restore(e.job_id, e.name), job: () => go('#/jobs/' + e.job_id), del: () => deleteEntry(e) })[b.dataset.a]());
 }
 function drawExtra() {
   const box = $('#dv-extra'); if (!box) return;
@@ -852,6 +856,7 @@ async function pageJob(el, id) {
       else box.innerHTML = `<div class="list">${snaps.map((s, i) => `<div class="li"><div class="lead-ic">${DOC(s.name, 26)}</div>
           <div class="grow" title="${esc(s.name)}">${(() => { const p = snapParts(s.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${bytes(s.size)} · ${esc(p.ext)}${s.encrypted ? ' · 已加密' : ''}</div>` : `<div class="t ell">${esc(s.name)}</div><div class="s">${fmt(s.mtime, true)} · ${bytes(s.size)}</div>`; })()}</div>
           <div class="end">${i === 0 ? '<span class="pill green hide-m">最新</span>' : ''}<button class="btn sm" onclick="GB.restore(${jsArg(id)},${jsArg(s.name)})">${icon('restore', 13)}还原</button>
+            <button class="iconbtn sm" title="分享链接" onclick="GB.shareFile(${jsArg(j.folder + '/' + s.name)},${jsArg(s.name)},${s.size || 0})">${icon('share', 16)}</button>
             <a class="iconbtn sm" title="下载" href="/api/jobs/${id}/snapshots/${encodeURIComponent(s.name)}/download">${icon('download', 16)}</a>
             <button class="iconbtn sm" title="删除" onclick="GB.deleteSnap(${jsArg(id)},${jsArg(s.name)})">${icon('trash', 16)}</button></div></div>`).join('')}</div>
         <div class="list-f">${snaps.length} 份 · 合计 ${bytes(snaps.reduce((a, s) => a + s.size, 0))} · 保留最近 ${j.keep_last} 份 · <a class="link" href="#/drive/${encodeURIComponent(j.folder)}">在云盘中查看</a></div>`;
@@ -1182,19 +1187,70 @@ GB.showRun = async (runId) => {
   tick();
 };
 
+// ================= file sharing =================
+GB.shareFile = (filePath, fileName, fileSize = 0) => {
+  let expire = 168;
+  const d = sheet({
+    title: '分享文件', sub: `<span class="mono">${esc(fileName)}</span>${fileSize ? ' · ' + bytes(fileSize) : ''}`, size: 'md', gray: true,
+    body: `<div id="sh-form" class="stack">
+      <div class="group" style="margin-bottom:0"><div class="list-h">有效期</div><div class="box">
+        <div class="seg" id="sh-exp"><button type="button" data-h="24">24 小时</button><button type="button" data-h="168" class="on">7 天</button><button type="button" data-h="720">30 天</button><button type="button" data-h="0">永久有效</button></div>
+      </div></div>
+      <div class="group" style="margin-bottom:0"><div class="list-h">访问保护（可选）</div><div class="box">
+        <div class="igrp"><input class="inp mono" id="sh-code" placeholder="留空表示公开直链，无需提取码" maxlength="32" autocomplete="off"><button type="button" class="btn" id="sh-rand">随机提取码</button></div>
+        <div class="help" style="margin-top:8px">获得链接的人可以直接打开网页查看并下载该文件；随时可在「设置 → 外链分享」中取消。</div>
+      </div></div>
+    </div><div id="sh-done" style="display:none" class="stack"></div>`,
+    foot: `<button class="btn gray" data-close>取消</button><button class="btn pri" id="sh-go">${icon('share', 15)}创建分享链接</button>`,
+  });
+  const E = (q) => $(q, d.el);
+  $$('#sh-exp button', d.el).forEach(b => b.onclick = () => { expire = +b.dataset.h; $$('#sh-exp button', d.el).forEach(x => x.classList.toggle('on', x === b)); });
+  E('#sh-rand').onclick = () => { const chars = '23456789abcdefghjkmnpqrstuvwxyz'; let c = ''; for (let i = 0; i < 4; i++) c += chars[Math.floor(Math.random() * chars.length)]; E('#sh-code').value = c; };
+  E('#sh-go').onclick = async (e) => {
+    try {
+      const sh = await busy(e.currentTarget, () => api('POST', '/api/shares', { path: filePath, size: fileSize, expire_hours: expire, code: E('#sh-code').value.trim() }));
+      E('#sh-form').style.display = 'none';
+      const done = E('#sh-done');
+      done.style.display = '';
+      const copyTxt = sh.code ? `${sh.url}\n提取码：${sh.code}` : sh.url;
+      done.innerHTML = `<div class="note ok">${ficon('check', 16)}<div><b>分享链接已创建</b>${sh.code ? ` · 提取码 <code style="font-weight:700">${esc(sh.code)}</code>` : ' · 公开直链'}</div></div>
+        <div class="code" style="padding-right:52px">${esc(sh.url)}<button class="iconbtn cp" id="sh-cp" title="复制">${icon('copy', 15)}</button></div>
+        <div class="row" style="justify-content:flex-end"><a class="btn" href="${esc(sh.url)}" target="_blank" rel="noopener">${icon('link', 14)}打开预览</a><button class="btn pri" id="sh-cpall">${icon('copy', 14)}复制链接${sh.code ? '和提取码' : ''}</button></div>`;
+      $('.s-foot', d.el).innerHTML = `<button class="btn pri" data-close>完成</button>`;
+      E('#sh-cp').onclick = () => copyText(sh.url);
+      E('#sh-cpall').onclick = () => copyText(copyTxt);
+      copyText(copyTxt);
+    } catch (err) { toast(err.message, 'error'); }
+  };
+};
+
 // ================= settings =================
 async function pageSettings(el) {
-  const s = await GET('/api/settings');
+  const [s, shares] = await Promise.all([GET('/api/settings'), GET('/api/shares').catch(() => [])]);
   const driveOK = !!(S.overview && S.overview.drive_configured);
   const mode = s.impersonate && !s.shared_drive_id ? 'imp' : 'shared';
   const aiP = s.ai_provider || 'openai';
-  const secs = [['drive', 'Google Drive', 'cloud', 'blue'], ['ai', 'AI 助手', 'sparkle', 'indigo'], ['enc', '加密', 'lock', 'gray'], ['notify', '通知', 'bell', 'red'], ['panel', '面板地址', 'globe', 'green'], ['security', '管理员密码', 'key', 'orange']];
+  const groups = [
+    { title: '存储与服务', items: [
+      ['drive', 'Google Drive', 'cloud', 'blue', driveOK],
+      ['shares', '外链分享', 'share', 'purple', shares.some(x => !x.expired)],
+      ['ai', 'AI 助手', 'sparkle', 'indigo', s.ai_ready],
+    ] },
+    { title: '安全与系统', items: [
+      ['enc', '数据加密', 'lock', 'gray', s.has_enc_password],
+      ['notify', '告警通知', 'bell', 'red', !!(s.tg_token || s.webhook)],
+      ['panel', '面板地址', 'globe', 'green', !!s.public_url],
+      ['security', '管理员密码', 'key', 'orange', false],
+    ] },
+  ];
+  const initTab = S.jumpTo || S.setTab || 'drive';
+  S.jumpTo = null;
   el.innerHTML = `<div class="page">
-    <div class="ph"><div><h1>设置</h1></div></div>
+    <div class="ph"><div><h1>设置</h1><div class="sub">按分类管理存储、外链、AI 助手与安全选项</div></div></div>
     <div class="set-layout">
-      <div class="set-nav list">${secs.map(([k, l, ic, c], i) => `<div class="li ${i === 0 ? 'on' : ''}" data-s="${k}"><span class="sq-ic tile-ic ${c}">${ficon(ic, 16)}</span><span class="grow" style="font-size:var(--fs-base);font-weight:500">${l}</span></div>`).join('')}</div>
+      <div class="set-nav">${groups.map(g => `<div class="set-grp"><div class="set-grp-t">${g.title}</div><div class="list">${g.items.map(([k, l, ic, c, ok]) => `<div class="li ${k === initTab ? 'on' : ''}" data-s="${k}"><span class="sq-ic tile-ic ${c}">${ficon(ic, 16)}</span><span class="grow" style="font-size:var(--fs-base);font-weight:500">${l}</span>${ok ? '<span class="sdot" title="已配置"></span>' : ''}</div>`).join('')}</div></div>`).join('')}</div>
       <div>
-        ${s.dev_remote ? `<div class="note warn" style="margin-bottom:24px">${icon('alert', 16)}<div>开发模式：备份写入本地目录 <code>${esc(s.dev_remote)}</code>（GB_DEV_REMOTE），Google Drive 设置不生效。</div></div>` : ''}
+        ${s.dev_remote ? `<div class="note warn" style="margin-bottom:20px">${icon('alert', 16)}<div>开发模式：备份写入本地目录 <code>${esc(s.dev_remote)}</code>（GB_DEV_REMOTE），Google Drive 设置不生效。</div></div>` : ''}
         <section class="set-sec" id="s-drive">
           <h2>Google Drive ${driveOK ? '<span class="pill green">已连接</span>' : '<span class="pill orange">未完成</span>'}</h2>
           <p class="lead">使用 Google Workspace 服务账号写入共享云端硬盘：令牌不会过期，也不依赖任何员工的个人账号。</p>
@@ -1270,9 +1326,15 @@ async function pageSettings(el) {
             ${location.protocol === 'http:' && !/^(localhost|127\.)/.test(location.hostname) ? `<div class="note warn">${ficon('alert', 16)}<div>当前是 HTTP 访问，密码和令牌会明文传输。建议按 README 用 Caddy 开启 HTTPS。</div></div>` : ''}
           </div>
         </section>
+        <section class="set-sec" id="s-shares">
+          <h2>外链分享 ${shares.length ? `<span class="pill blue">${shares.length} 条</span>` : ''}</h2>
+          <p class="lead">在「云盘」或任务快照列表里点「分享」即可生成公开链接或带提取码的分享页，别人可直接查看或下载。</p>
+          <div id="shares-box"></div>
+        </section>
         <section class="set-sec" id="s-security">
           <h2>管理员密码</h2>
-          <div class="card pad stack" style="margin-top:16px">
+          <p class="lead">修改登录 GBackup 控制面板的管理员密码。</p>
+          <div class="card pad stack">
             <div class="f2" style="max-width:560px">
               <div class="field full"><label>当前密码</label><input class="inp" type="password" id="pw0" autocomplete="current-password"></div>
               <div class="field"><label>新密码</label><input class="inp" type="password" id="pw1" placeholder="至少 8 位" autocomplete="new-password"></div>
@@ -1281,14 +1343,42 @@ async function pageSettings(el) {
             <div><button class="btn pri" id="pw-save">修改密码</button></div>
           </div>
         </section>
-        <div class="xs faint" style="text-align:center">GBackup v${esc(S.me.version)}</div>
       </div>
     </div></div>`;
   const navItems = $$('.set-nav .li');
-  navItems.forEach(a => a.onclick = () => $('#s-' + a.dataset.s).scrollIntoView({ behavior: 'smooth', block: 'start' }));
-  const io = new IntersectionObserver((ents) => ents.forEach(en => { if (en.isIntersecting) navItems.forEach(a => a.classList.toggle('on', 's-' + a.dataset.s === en.target.id)); }), { rootMargin: '-40px 0px -60% 0px' });
-  $$('.set-sec').forEach(x => io.observe(x));
-  if (S.jumpTo) { const t = $('#s-' + S.jumpTo); S.jumpTo = null; t && setTimeout(() => t.scrollIntoView({ block: 'start' }), 60); }
+  const setTab = (k) => {
+    S.setTab = k;
+    navItems.forEach(a => a.classList.toggle('on', a.dataset.s === k));
+    $$('.set-sec').forEach(sec => sec.classList.toggle('on', sec.id === 's-' + k));
+  };
+  navItems.forEach(a => a.onclick = () => setTab(a.dataset.s));
+  setTab(initTab);
+
+  let shareList = shares;
+  const renderShares = () => {
+    const box = $('#shares-box'); if (!box) return;
+    if (!shareList.length) {
+      box.innerHTML = `<div class="card empty"><div class="art">${ficon('share', 26)}</div><h4>还没有分享链接</h4><p>前往「云盘」点击任意文件，即可创建外链分享给他人下载。</p><a class="btn pri" href="#/drive">前往云盘</a></div>`;
+      return;
+    }
+    box.innerHTML = `<div class="list">${shareList.map(sh => `<div class="li">
+      <div class="lead-ic">${DOC(sh.name, 26)}</div>
+      <div class="grow">
+        <div class="t ell">${esc(sh.name)}</div>
+        <div class="s ell">${bytes(sh.size)} · 下载 ${sh.downloads} 次 · ${sh.code ? '提取码 <code class="mono">' + esc(sh.code) + '</code> · ' : ''}${sh.expired ? '<span style="color:var(--red)">已过期</span>' : valid(sh.expires_at) ? '有效期至 ' + fmt(sh.expires_at) : '长期有效'}</div>
+      </div>
+      <div class="end">
+        <button class="btn sm" data-shcp="${esc(sh.id)}">${icon('copy', 13)}复制</button>
+        <a class="iconbtn sm" title="打开分享页" href="${esc(sh.url)}" target="_blank" rel="noopener">${icon('link', 15)}</a>
+        <button class="iconbtn sm" title="取消分享" data-shdel="${esc(sh.id)}">${icon('trash', 15)}</button>
+      </div></div>`).join('')}</div>`;
+    $$('[data-shcp]', box).forEach(b => b.onclick = () => { const sh = shareList.find(x => x.id === b.dataset.shcp); if (sh) copyText(sh.code ? `${sh.url}\n提取码：${sh.code}` : sh.url); });
+    $$('[data-shdel]', box).forEach(b => b.onclick = async () => {
+      if (!await confirmDlg({ title: '取消这个分享？', body: '链接会立即失效，不影响云盘里的原文件。', ok: '取消分享', danger: true })) return;
+      try { await api('DELETE', '/api/shares/' + b.dataset.shdel); shareList = shareList.filter(x => x.id !== b.dataset.shdel); toast('已取消分享'); renderShares(); } catch (e) { toast(e.message, 'error'); }
+    });
+  };
+  renderShares();
 
   let saJSON = null, dmode = mode;
   const bindDrop = () => {
@@ -1395,7 +1485,7 @@ async function pageSettings(el) {
 }
 function saDrop() { return `<div class="drop" id="sa-drop">${icon('upload', 28)}<b>拖入服务账号 JSON 密钥</b><span class="small">或点击选择 · 只保存在你的面板服务器上</span><input type="file" id="sa-f" accept=".json,application/json" hidden></div>`; }
 function saCard(email, sub, canChange) { return `<div class="list" style="box-shadow:0 0 0 .5px var(--sep-2)"><div class="li"><span class="sq-ic" style="background:var(--green)">${ficon('key', 15)}</span><div class="grow"><div class="t ell" style="font-size:var(--fs-base)">${esc(email)}</div><div class="s">${esc(sub)}</div></div><button class="btn sm" id="sa-cp">复制邮箱</button>${canChange ? '<button class="btn sm" id="sa-ch">更换</button>' : ''}</div></div>`; }
-GB.gotoAISettings = () => { S.jumpTo = 'ai'; GB.toggleAI(false); if (here() === '/settings') { $('#s-ai')?.scrollIntoView({ behavior: 'smooth' }); } else go('#/settings'); };
+GB.gotoAISettings = () => { S.jumpTo = 'ai'; S.setTab = 'ai'; GB.toggleAI(false); if (here() === '/settings') { $$('.set-nav .li').forEach(a => a.classList.toggle('on', a.dataset.s === 'ai')); $$('.set-sec').forEach(sec => sec.classList.toggle('on', sec.id === 's-ai')); } else go('#/settings'); };
 
 // ================= AI chat bubble =================
 const AI_KEY = 'gb-chat';

@@ -93,11 +93,24 @@ type Session struct {
 	Expires time.Time `json:"expires"`
 }
 
+type Share struct {
+	ID        string    `json:"id"`
+	Path      string    `json:"path"`
+	Name      string    `json:"name"`
+	Size      int64     `json:"size"`
+	Encrypted bool      `json:"encrypted"`
+	Code      string    `json:"code,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	Downloads int       `json:"downloads"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type State struct {
 	Settings Settings            `json:"settings"`
 	Agents   []*Agent            `json:"agents"`
 	Jobs     []*Job              `json:"jobs"`
 	Runs     []*Run              `json:"runs"`
+	Shares   []*Share            `json:"shares,omitempty"`
 	Sessions map[string]*Session `json:"sessions"`
 }
 
