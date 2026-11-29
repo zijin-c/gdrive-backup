@@ -741,7 +741,7 @@ function entryIcon(e, s) {
 const isTouchUI = () => window.matchMedia('(hover: none), (pointer: coarse)').matches || window.innerWidth <= 800;
 function entryMeta(e) {
   if (e._syncing) return '同步中…';
-  if (e.dir) return e.size >= 0 ? bytes(e.size) : '';
+  if (e.dir) return '';
   return snapParts(e.name) ? bytes(e.size) : `${bytes(e.size)} · ${fmt(e.mtime)}`;
 }
 function drawFiles(noAnim = false) {
