@@ -528,8 +528,13 @@ async function pageDrive(el, rawPath) {
   DV.path = rawPath ? decodeURIComponent(rawPath) : '';
   DV.sel = null; DV.q = '';
   el.innerHTML = `<div class="page">
-    <div class="ph"><div><h1>云盘</h1><div class="sub">备份文件都在这里，按服务器和任务整理好了</div></div>
-      <div class="acts"><button class="btn" onclick="GB.askAI('帮我分析一下云盘空间：哪些服务器和任务占用最多，有没有可以优化的地方？')">${icon('sparkle', 15)}空间分析</button></div></div>
+    <div class="ph"><div><h1>云盘</h1><div class="sub">备份文件都在这里，也支持直接上传或拖入本地文件</div></div>
+      <div class="acts">
+        <button class="btn" onclick="GB.askAI('帮我分析一下云盘空间：哪些服务器和任务占用最多，有没有可以优化的地方？')">${icon('sparkle', 15)}空间分析</button>
+        <button class="btn" id="dv-mk">${icon('folder', 15)}新建文件夹</button>
+        <button class="btn pri" id="dv-up">${icon('upload', 15)}上传文件</button>
+        <input type="file" id="dv-upf" multiple hidden>
+      </div></div>
     <div id="dv-storage">${storageCard(S.storage)}</div>
     <div class="drive-bar" style="margin-top:28px">
       <div class="crumbs" id="dv-crumbs"></div>
@@ -540,12 +545,76 @@ async function pageDrive(el, rawPath) {
         <button class="iconbtn" id="dv-ref" title="刷新">${icon('refresh', 16)}</button>
       </div>
     </div>
+    <div id="dv-upbar"></div>
     <div class="drive-layout" id="dv-layout"><div class="card" id="dv-files" style="overflow:hidden"></div><div id="dv-insp"></div></div>
     <div id="dv-extra"></div>
   </div>`;
   const drawStorage = () => { const b = $('#dv-storage'); if (b) { b.innerHTML = storageCard(S.storage); const r = $('#st-refresh'); if (r) r.onclick = async (e) => { await busy(e.currentTarget, () => loadStorage(true)); drawStorage(); drawExtra(); loadDir(); }; } };
   drawStorage();
   if (!S.storage || Date.now() - new Date(S.storage.updated) > 120000) loadStorage().then(() => { drawStorage(); drawExtra(); });
+  const uploadFiles = async (fileList) => {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    const bar = $('#dv-upbar');
+    let ok = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (bar) bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600">正在上传 (${i + 1}/${files.length})：${esc(f.name)}</div><div class="xs muted" id="up-m">${bytes(f.size)}</div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right">0%</span></div>`;
+      try {
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', `/api/drive/upload?path=${encodeURIComponent(DV.path)}&name=${encodeURIComponent(f.name)}`);
+          xhr.withCredentials = true;
+          xhr.upload.onprogress = (ev) => {
+            if (!ev.lengthComputable) return;
+            const pct = Math.min(99, Math.round(ev.loaded / ev.total * 100));
+            const p = $('#up-p'), t = $('#up-pct'), m = $('#up-m');
+            if (p) p.style.width = pct + '%';
+            if (t) t.textContent = pct + '%';
+            if (m) m.textContent = `${bytes(ev.loaded)} / ${bytes(ev.total)}`;
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) return resolve();
+            if (xhr.status === 401) { showLogin(); return reject(new Error('请先登录')); }
+            if (xhr.status === 413) return reject(new Error('文件超过 Cloudflare 100MB 单次上传限制'));
+            let msg = `上传失败（${xhr.status}）`;
+            try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
+            reject(new Error(msg));
+          };
+          xhr.onerror = () => reject(new Error('网络中断，上传失败'));
+          xhr.send(f);
+        });
+        ok++;
+      } catch (err) { toast(`${f.name}：${err.message}`, 'error'); }
+    }
+    if (bar) bar.innerHTML = '';
+    if (ok) {
+      toast(ok === 1 ? '文件已上传' : `已上传 ${ok} 个文件`);
+      loadDir();
+      loadStorage(true).then(() => { drawStorage(); drawExtra(); });
+    }
+  };
+  $('#dv-up').onclick = () => $('#dv-upf').click();
+  $('#dv-upf').onchange = (e) => { uploadFiles(e.target.files); e.target.value = ''; };
+  const fbox = $('#dv-files');
+  fbox.ondragover = (e) => { e.preventDefault(); fbox.classList.add('drop-over'); };
+  fbox.ondragleave = (e) => { if (!fbox.contains(e.relatedTarget)) fbox.classList.remove('drop-over'); };
+  fbox.ondrop = (e) => { e.preventDefault(); fbox.classList.remove('drop-over'); if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files); };
+  $('#dv-mk').onclick = () => {
+    const d = sheet({
+      title: '新建文件夹', sub: `位置：${esc((S.storage?.root || 'GBackup') + (DV.path ? '/' + DV.path : ''))}`,
+      body: `<div class="field"><input class="inp" id="mk-n" placeholder="例如 常用工具" maxlength="80" autofocus style="height:44px;font-size:var(--fs-lg)"></div>`,
+      foot: `<button class="btn gray" data-close>取消</button><button class="btn pri" id="mk-ok">创建</button>`,
+    });
+    const goMk = async () => {
+      const name = $('#mk-n', d.el).value.trim();
+      if (!name) return $('#mk-n', d.el).focus();
+      try { await busy($('#mk-ok', d.el), () => api('POST', '/api/drive/mkdir', { path: DV.path, name })); d.close(); toast('文件夹已创建'); loadDir(); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+    $('#mk-ok', d.el).onclick = goMk;
+    $('#mk-n', d.el).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); goMk(); } };
+  };
   $('#dv-q').oninput = (e) => { DV.q = e.target.value; drawFiles(); };
   $$('#dv-sort button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.sort); b.onclick = () => { DV.sort = b.dataset.v; $$('#dv-sort button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(); }; });
   $$('#dv-view button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.view); b.onclick = () => { DV.view = b.dataset.v; try { localStorage.setItem('gb-view', DV.view); } catch (e) {} $$('#dv-view button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(); }; });
@@ -1212,14 +1281,13 @@ GB.shareFile = (filePath, fileName, fileSize = 0) => {
       E('#sh-form').style.display = 'none';
       const done = E('#sh-done');
       done.style.display = '';
-      const copyTxt = sh.code ? `${sh.url}\n提取码：${sh.code}` : sh.url;
-      done.innerHTML = `<div class="note ok">${ficon('check', 16)}<div><b>分享链接已创建</b>${sh.code ? ` · 提取码 <code style="font-weight:700">${esc(sh.code)}</code>` : ' · 公开直链'}</div></div>
+      done.innerHTML = `<div class="note ok">${ficon('check', 16)}<div><b>分享链接已创建</b>${sh.code ? ` · 已自动附带提取码 <code style="font-weight:700">${esc(sh.code)}</code>，打开即可直接下载` : ' · 公开直链'}</div></div>
         <div class="code" style="padding-right:52px">${esc(sh.url)}<button class="iconbtn cp" id="sh-cp" title="复制">${icon('copy', 15)}</button></div>
-        <div class="row" style="justify-content:flex-end"><a class="btn" href="${esc(sh.url)}" target="_blank" rel="noopener">${icon('link', 14)}打开预览</a><button class="btn pri" id="sh-cpall">${icon('copy', 14)}复制链接${sh.code ? '和提取码' : ''}</button></div>`;
+        <div class="row" style="justify-content:flex-end"><a class="btn" href="${esc(sh.url)}" target="_blank" rel="noopener">${icon('link', 14)}打开预览</a><button class="btn pri" id="sh-cpall">${icon('copy', 14)}复制直链</button></div>`;
       $('.s-foot', d.el).innerHTML = `<button class="btn pri" data-close>完成</button>`;
       E('#sh-cp').onclick = () => copyText(sh.url);
-      E('#sh-cpall').onclick = () => copyText(copyTxt);
-      copyText(copyTxt);
+      E('#sh-cpall').onclick = () => copyText(sh.url);
+      copyText(sh.url);
     } catch (err) { toast(err.message, 'error'); }
   };
 };
@@ -1372,7 +1440,7 @@ async function pageSettings(el) {
         <a class="iconbtn sm" title="打开分享页" href="${esc(sh.url)}" target="_blank" rel="noopener">${icon('link', 15)}</a>
         <button class="iconbtn sm" title="取消分享" data-shdel="${esc(sh.id)}">${icon('trash', 15)}</button>
       </div></div>`).join('')}</div>`;
-    $$('[data-shcp]', box).forEach(b => b.onclick = () => { const sh = shareList.find(x => x.id === b.dataset.shcp); if (sh) copyText(sh.code ? `${sh.url}\n提取码：${sh.code}` : sh.url); });
+    $$('[data-shcp]', box).forEach(b => b.onclick = () => { const sh = shareList.find(x => x.id === b.dataset.shcp); if (sh) copyText(sh.url); });
     $$('[data-shdel]', box).forEach(b => b.onclick = async () => {
       if (!await confirmDlg({ title: '取消这个分享？', body: '链接会立即失效，不影响云盘里的原文件。', ok: '取消分享', danger: true })) return;
       try { await api('DELETE', '/api/shares/' + b.dataset.shdel); shareList = shareList.filter(x => x.id !== b.dataset.shdel); toast('已取消分享'); renderShares(); } catch (e) { toast(e.message, 'error'); }

@@ -178,6 +178,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/drive/list", s.auth(s.handleDriveList))
 	mux.HandleFunc("GET /api/drive/download", s.auth(s.handleDriveDownload))
 	mux.HandleFunc("POST /api/drive/delete", s.auth(s.handleDriveDelete))
+	mux.HandleFunc("POST /api/drive/upload", s.auth(s.handleDriveUpload))
+	mux.HandleFunc("POST /api/drive/mkdir", s.auth(s.handleDriveMkdir))
 	mux.HandleFunc("GET /api/shares", s.auth(s.handleListShares))
 	mux.HandleFunc("POST /api/shares", s.auth(s.handleCreateShare))
 	mux.HandleFunc("DELETE /api/shares/{id}", s.auth(s.handleDeleteShare))

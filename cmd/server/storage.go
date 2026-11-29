@@ -3,6 +3,7 @@ package main
 // Cloud-drive features: quota/usage overview and a file browser over the backup root.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -413,5 +414,71 @@ func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
 		rcloneRun(ctx, dc, "deletefile", target+".sha256")
 	}
 	invalidateStorage()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDriveUpload(w http.ResponseWriter, r *http.Request) {
+	dir, err := cleanDrivePath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		writeErr(w, 400, "非法文件名")
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	dest := proto.JoinRemote(dc.Remote, dir, name)
+	cmd := rcloneCmd(r.Context(), dc, "rcat", dest, "--retries", "3", "--drive-chunk-size", "32M")
+	cmd.Stdin = r.Body
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errb.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		writeErr(w, 400, "上传失败："+truncTailUTF8(msg, 400))
+		return
+	}
+	invalidateStorage()
+	writeJSON(w, 200, map[string]any{"ok": true, "path": path.Join(dir, name)})
+}
+
+func (s *Server) handleDriveMkdir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	dir, err := cleanDrivePath(req.Path)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		writeErr(w, 400, "文件夹名称不合法")
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := rcloneRun(ctx, dc, "mkdir", proto.JoinRemote(dc.Remote, dir, name)); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

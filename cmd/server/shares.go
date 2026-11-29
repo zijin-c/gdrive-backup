@@ -32,13 +32,21 @@ func shareExpired(sh *Share) bool {
 	return !sh.ExpiresAt.IsZero() && time.Now().After(sh.ExpiresAt)
 }
 
+func shareURL(base string, sh *Share) string {
+	u := base + "/s/" + sh.ID
+	if sh.Code != "" {
+		u += "?code=" + url.QueryEscape(sh.Code)
+	}
+	return u
+}
+
 func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 	base := s.publicURL(r)
 	s.st.mu.Lock()
 	out := make([]shareView, 0, len(s.st.S.Shares))
 	for i := len(s.st.S.Shares) - 1; i >= 0; i-- {
 		sh := s.st.S.Shares[i]
-		out = append(out, shareView{Share: sh, URL: base + "/s/" + sh.ID, Expired: shareExpired(sh)})
+		out = append(out, shareView{Share: sh, URL: shareURL(base, sh), Expired: shareExpired(sh)})
 	}
 	s.st.mu.Unlock()
 	writeJSON(w, 200, out)
@@ -101,7 +109,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	s.st.S.Shares = append(s.st.S.Shares, sh)
 	s.st.Save()
 	s.st.mu.Unlock()
-	writeJSON(w, 200, shareView{Share: sh, URL: s.publicURL(r) + "/s/" + sh.ID, Expired: false})
+	writeJSON(w, 200, shareView{Share: sh, URL: shareURL(s.publicURL(r), sh), Expired: false})
 }
 
 func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
@@ -258,6 +266,8 @@ function docSvg(name){
       + '<button class="btn" id="dl">下载文件</button>'
       + (isSha ? '<button class="btn sec" id="pv">在线查看校验内容</button><div id="pvb"></div>' : '')
       + (d.encrypted ? '<div class="note">此备份已使用 AES-256 加密，下载后需使用加密密码解密：<br><code>openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in ' + esc(d.name) + ' | zstd -d | tar -x</code></div>' : '');
+    const urlCode = new URLSearchParams(location.search).get('code') || '';
+    if (d.need_code && urlCode) { const ci = document.getElementById('code'); if (ci) ci.value = urlCode; }
     const getCode = () => (document.getElementById('code')?.value || '').trim();
     const showErr = m => { const e = document.getElementById('err'); e.textContent = m; e.style.display = m ? '' : 'none'; };
     document.getElementById('dl').onclick = async () => {
