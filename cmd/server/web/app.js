@@ -685,7 +685,15 @@ function tileName(e) {
   const p = !e.dir && snapParts(e.name);
   return p ? `<span>${p.when}</span><span class="ext">${esc(p.ext)}</span>` : `<span>${esc(midEll(e.label || e.name, 24))}</span>`;
 }
-function entryIcon(e, s) { return e.dir ? FOLDER(s) : DOC(e.name, s * .72); }
+function entryIcon(e, s) {
+  if (e.dir) return FOLDER(s);
+  if (isImg(e.name)) {
+    const cls = s >= 48 ? 'fi-img' : 'fi-s-img';
+    return `<div class="${cls}"><img src="/api/drive/preview?path=${encodeURIComponent(e.path)}" alt="${esc(e.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="fi-fb">${DOC(e.name, s * .72)}</span></div>`;
+  }
+  return DOC(e.name, s * .72);
+}
+const isTouchUI = () => window.matchMedia('(hover: none), (pointer: coarse)').matches || window.innerWidth <= 800;
 function entryMeta(e) {
   if (e.dir) return e.size >= 0 ? bytes(e.size) : '文件夹';
   return snapParts(e.name) ? bytes(e.size) : `${bytes(e.size)} · ${fmt(e.mtime)}`;
@@ -699,14 +707,44 @@ function drawFiles() {
   }
   const key = (e) => esc(e.path);
   if (DV.view === 'grid') {
-    box.innerHTML = `<div class="tiles">${list.map((e, i) => `<div class="tile ${DV.sel === e.path ? 'picked' : ''}" data-p="${key(e)}" style="animation-delay:${Math.min(i, 20) * 18}ms"><div class="fi">${entryIcon(e, 62)}</div><div class="nm" title="${esc(e.label || e.name)}">${tileName(e)}</div><div class="meta">${entryMeta(e)}</div></div>`).join('')}</div>`;
+    box.innerHTML = `<div class="tiles">${list.map((e, i) => `<div class="tile ${DV.sel === e.path ? 'picked' : ''}" data-p="${key(e)}" style="animation-delay:${Math.min(i, 20) * 18}ms"><button class="tile-more" type="button" title="更多操作">${icon('more', 15)}</button><div class="fi">${entryIcon(e, 62)}</div><div class="nm" title="${esc(e.label || e.name)}">${tileName(e)}</div><div class="meta">${entryMeta(e)}</div></div>`).join('')}</div>`;
   } else {
-    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span></div>${list.map(e => `<div class="li ${DV.sel === e.path ? 'picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 28)}</div><div class="grow">${(() => { const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span></div>`).join('')}</div>`;
+    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span><span style="width:32px"></span></div>${list.map(e => `<div class="li ${DV.sel === e.path ? 'picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 28)}</div><div class="grow">${(() => { const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span><button class="iconbtn sm row-more" type="button" title="更多操作">${icon('more', 15)}</button></div>`).join('')}</div>`;
   }
   $$('[data-p]', box).forEach(n => {
     const e = DV.entries.find(x => x.path === n.dataset.p);
-    n.onclick = () => { DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); };
-    n.ondblclick = () => openEntry(e);
+    let lpTimer = null, lpFired = false;
+    const more = $('.tile-more, .row-more', n);
+    if (more) {
+      more.onclick = (ev) => {
+        ev.stopPropagation();
+        DV.sel = e.path;
+        $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n));
+        const r = more.getBoundingClientRect();
+        ctxMenu(r.right, r.bottom + 4, entryActions(e));
+      };
+    }
+    n.ontouchstart = (ev) => {
+      if (ev.target.closest('.tile-more, .row-more')) return;
+      lpFired = false;
+      const t = ev.touches[0];
+      lpTimer = setTimeout(() => {
+        lpFired = true;
+        DV.sel = e.path;
+        $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n));
+        ctxMenu(t.clientX, t.clientY, entryActions(e));
+      }, 500);
+    };
+    n.ontouchmove = () => { clearTimeout(lpTimer); };
+    n.ontouchend = () => { clearTimeout(lpTimer); };
+    n.ontouchcancel = () => { clearTimeout(lpTimer); };
+    n.onclick = (ev) => {
+      if (lpFired) { lpFired = false; ev.preventDefault(); return; }
+      DV.sel = e.path;
+      $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n));
+      if (isTouchUI()) openEntry(e);
+    };
+    n.ondblclick = () => { if (!isTouchUI()) openEntry(e); };
     n.oncontextmenu = (ev) => { ev.preventDefault(); ev.stopPropagation(); DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); ctxMenu(ev.clientX, ev.clientY, entryActions(e)); };
   });
 }

@@ -400,7 +400,7 @@ func (s *Server) handleDrivePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	cmd := rcloneCmd(r.Context(), dc, "cat", proto.JoinRemote(dc.Remote, p))
 	cmd.Stdout = w
 	if err := cmd.Run(); err != nil {
