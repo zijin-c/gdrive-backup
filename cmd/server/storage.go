@@ -249,12 +249,14 @@ func (s *Server) handleStorage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cached)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	info := s.computeStorage(ctx)
-	storageMu.Lock()
-	storageCache = info
-	storageMu.Unlock()
+	if info.Error == "" {
+		storageMu.Lock()
+		storageCache = info
+		storageMu.Unlock()
+	}
 	writeJSON(w, 200, info)
 }
 

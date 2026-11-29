@@ -54,7 +54,7 @@ func (s *Server) driveConf() (*proto.DriveConf, error) {
 
 func rcloneCmd(ctx context.Context, dc *proto.DriveConf, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, env("GB_RCLONE", "rclone"), args...)
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), "RCLONE_CONFIG="+os.DevNull)
 	for k, v := range dc.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -66,9 +66,21 @@ func rcloneRun(ctx context.Context, dc *proto.DriveConf, args ...string) ([]byte
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
+		var lines []string
+		for _, ln := range strings.Split(errb.String(), "\n") {
+			ln = strings.TrimSpace(ln)
+			if ln == "" || strings.Contains(ln, "NOTICE: Config file") {
+				continue
+			}
+			lines = append(lines, ln)
+		}
+		msg := strings.Join(lines, "\n")
 		if msg == "" {
-			msg = err.Error()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				msg = "连接 Google Drive 超时，请稍后重试"
+			} else {
+				msg = err.Error()
+			}
 		}
 		if len(msg) > 600 {
 			msg = truncTailUTF8(msg, 600)
