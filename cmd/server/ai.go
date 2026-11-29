@@ -524,23 +524,40 @@ func (s *Server) chatOpenAI(ctx context.Context, cf aiConf, history []chatMsg, e
 		}
 	}
 	cl := &http.Client{Timeout: 3 * time.Minute}
+	noReason := cf.Provider == "openai" && strings.HasPrefix(cf.Model, "gpt-6")
 	for step := 0; step < maxAISteps; step++ {
-		body, _ := json.Marshal(map[string]any{"model": cf.Model, "messages": msgs, "tools": tools})
-		req, _ := http.NewRequestWithContext(ctx, "POST", cf.BaseURL+"/chat/completions", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+cf.Key)
-		resp, err := cl.Do(req)
-		if err != nil {
-			return fmt.Errorf("无法连接 %s：%v", cf.BaseURL, err)
+		payload := map[string]any{"model": cf.Model, "messages": msgs, "tools": tools}
+		if noReason {
+			payload["reasoning_effort"] = "none"
 		}
-		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
+		var rb []byte
+		var statusCode int
+		var status string
+		for attempt := 0; attempt < 2; attempt++ {
+			body, _ := json.Marshal(payload)
+			req, _ := http.NewRequestWithContext(ctx, "POST", cf.BaseURL+"/chat/completions", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+cf.Key)
+			resp, err := cl.Do(req)
+			if err != nil {
+				return fmt.Errorf("无法连接 %s：%v", cf.BaseURL, err)
+			}
+			rb, _ = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			resp.Body.Close()
+			statusCode, status = resp.StatusCode, resp.Status
+			if statusCode == 400 && !noReason && strings.Contains(string(rb), "reasoning_effort") {
+				noReason = true
+				payload["reasoning_effort"] = "none"
+				continue
+			}
+			break
+		}
+		if statusCode != 200 {
 			msg := string(rb)
 			if len(msg) > 400 {
 				msg = truncHeadUTF8(msg, 400)
 			}
-			return fmt.Errorf("AI 接口返回 %s：%s", resp.Status, msg)
+			return fmt.Errorf("AI 接口返回 %s：%s", status, msg)
 		}
 		var cr struct {
 			Choices []struct {
