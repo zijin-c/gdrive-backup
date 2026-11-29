@@ -115,14 +115,24 @@ func checkPassword(hash, pw string) bool {
 }
 
 func (s *Server) routes(mux *http.ServeMux) {
-	// static UI
+	// static UI (cache-busted per server start so Cloudflare/browser never serve stale JS/CSS)
 	sub, _ := fs.Sub(webFS, "web")
 	if dir := os.Getenv("GB_WEB_DIR"); dir != "" { // dev: serve UI from disk, no rebuild needed
 		sub = os.DirFS(dir)
 	}
+	assetVer := newID(4)
 	static := http.FileServerFS(sub)
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			if b, err := fs.ReadFile(sub, "index.html"); err == nil {
+				html := strings.ReplaceAll(string(b), `href="app.css"`, `href="app.css?v=`+assetVer+`"`)
+				html = strings.ReplaceAll(html, `src="app.js"`, `src="app.js?v=`+assetVer+`"`)
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Write([]byte(html))
+				return
+			}
+		}
 		static.ServeHTTP(w, r)
 	}))
 
