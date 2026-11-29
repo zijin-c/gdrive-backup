@@ -75,7 +75,7 @@ pick_port() {
   local p
   for _ in $(seq 1 30); do
     p=$((20000 + RANDOM % 40000))
-    if ! ss -ltn 2>/dev/null | grep -q ":$p "; then
+    if ! ss -ltn 2>/dev/null | grep ":$p " >/dev/null; then
       echo "$p"
       return
     fi
@@ -83,9 +83,17 @@ pick_port() {
   echo $((20000 + RANDOM % 40000))
 }
 
+gen_password() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 8
+  else
+    dd if=/dev/urandom bs=128 count=1 2>/dev/null | tr -dc 'A-Za-z0-9' | cut -c1-16
+  fi
+}
+
 if [[ ! -f .env ]]; then
   [[ -n "$PORT" ]] || PORT="$(pick_port)"
-  [[ -n "$PASSWORD" ]] || PASSWORD="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)"
+  [[ -n "$PASSWORD" ]] || PASSWORD="$(gen_password)"
   PORT_BIND="$PORT"
   [[ -z "$BIND" ]] || PORT_BIND="${BIND}:${PORT}"
   cat > .env <<EOF
