@@ -528,14 +528,22 @@ function runRow(r) {
 }
 
 // ================= cloud drive =================
-const DV = { path: '', view: 'grid', sort: 'name', q: '', entries: [], sel: null, pendingSel: null, loading: false };
+const DV = { path: '', view: 'grid', sort: 'name', q: '', entries: [], sel: null, pendingSel: null, loading: false, cache: {}, syncing: 0 };
 try { DV.view = localStorage.getItem('gb-view') || 'grid'; } catch (e) {}
+function setDriveSync(delta) {
+  DV.syncing = Math.max(0, DV.syncing + delta);
+  const el = $('#dv-sync');
+  if (el) el.style.display = DV.syncing > 0 ? 'inline-flex' : 'none';
+}
+function entriesSig(list) {
+  return JSON.stringify((list || []).map(x => [x.path, x.size, x.mtime, x.dir, x.label || '', !!x._syncing]));
+}
 
 async function pageDrive(el, rawPath) {
   DV.path = rawPath ? decodeURIComponent(rawPath) : '';
   DV.sel = null; DV.q = '';
   el.innerHTML = `<div class="page">
-    <div class="ph"><div><h1>云盘</h1><div class="sub">备份文件都在这里，也支持直接上传或拖入本地文件</div></div>
+    <div class="ph"><div><h1>云盘</h1></div>
       <div class="acts">
         <button class="btn" onclick="GB.askAI('帮我分析一下云盘空间：哪些服务器和任务占用最多，有没有可以优化的地方？')">${icon('sparkle', 15)}空间分析</button>
         <button class="btn" id="dv-mk">${icon('folder', 15)}新建文件夹</button>
@@ -546,6 +554,7 @@ async function pageDrive(el, rawPath) {
     <div class="drive-bar" style="margin-top:28px">
       <div class="crumbs" id="dv-crumbs"></div>
       <div class="drive-tools">
+        <span class="sync-pill" id="dv-sync" style="display:${DV.syncing > 0 ? 'inline-flex' : 'none'}"><span class="spin"></span>同步中…</span>
         <div class="search hide-m" style="width:190px">${icon('search', 15)}<input class="inp" id="dv-q" placeholder="搜索当前文件夹"></div>
         <div class="seg" id="dv-sort"><button data-v="name">名称</button><button data-v="date">日期</button><button data-v="size">大小</button></div>
         <div class="seg" id="dv-view"><button data-v="grid" title="图标">${icon('grid', 14)}</button><button data-v="list" title="列表">${icon('list', 14)}</button></div>
@@ -556,7 +565,7 @@ async function pageDrive(el, rawPath) {
     <div class="drive-layout" id="dv-layout"><div class="card" id="dv-files" style="overflow:hidden"></div></div>
     <div id="dv-extra"></div>
   </div>`;
-  const drawStorage = () => { const b = $('#dv-storage'); if (b) { b.innerHTML = storageCard(S.storage); const r = $('#st-refresh'); if (r) r.onclick = async (e) => { await busy(e.currentTarget, () => loadStorage(true)); drawStorage(); drawExtra(); loadDir(); }; } };
+  const drawStorage = () => { const b = $('#dv-storage'); if (b) { b.innerHTML = storageCard(S.storage); const r = $('#st-refresh'); if (r) r.onclick = async (e) => { await busy(e.currentTarget, () => loadStorage(true)); drawStorage(); drawExtra(); loadDir(true); }; } };
   drawStorage();
   if (!S.storage || Date.now() - new Date(S.storage.updated) > 120000) loadStorage().then(() => { drawStorage(); drawExtra(); });
   const uploadFiles = async (fileList) => {
@@ -597,21 +606,41 @@ async function pageDrive(el, rawPath) {
     if (bar) bar.innerHTML = '';
     if (ok) {
       toast(ok === 1 ? '文件已上传' : `已上传 ${ok} 个文件`);
-      loadDir();
+      delete DV.cache[DV.path];
+      loadDir(true);
       loadStorage(true).then(() => { drawStorage(); drawExtra(); });
     }
   };
-  const promptMkdir = (targetPath = DV.path, onDone = () => loadDir()) => {
+  const promptMkdir = (targetPath = DV.path, onDone = null) => {
     const d = sheet({
       title: '新建文件夹', sub: `位置：${esc((S.storage?.root || 'GBackup') + (targetPath ? '/' + targetPath : ''))}`,
       body: `<div class="field"><input class="inp" id="mk-n" placeholder="例如 常用工具" maxlength="80" autofocus style="height:44px;font-size:var(--fs-lg)"></div>`,
       foot: `<button class="btn gray" data-close>取消</button><button class="btn pri" id="mk-ok">创建</button>`,
     });
-    const goMk = async () => {
+    const goMk = () => {
       const name = $('#mk-n', d.el).value.trim();
       if (!name) return $('#mk-n', d.el).focus();
-      try { await busy($('#mk-ok', d.el), () => api('POST', '/api/drive/mkdir', { path: targetPath, name })); d.close(); toast('文件夹已创建'); onDone(name); }
-      catch (err) { toast(err.message, 'error'); }
+      if (/[\\/]/.test(name) || name === '.' || name === '..') return toast('文件夹名称不合法', 'error');
+      const newPath = targetPath ? targetPath + '/' + name : name;
+      const curList = DV.cache[targetPath]?.entries || (DV.path === targetPath ? DV.entries : null);
+      if (curList && curList.some(x => x.name === name)) return toast('已存在同名项目', 'error');
+      const opt = { name, path: newPath, dir: true, size: -1, mtime: new Date().toISOString(), _syncing: true };
+      if (DV.cache[targetPath]) DV.cache[targetPath].entries = [opt, ...DV.cache[targetPath].entries];
+      if (DV.path === targetPath) {
+        if (!DV.entries.some(x => x.path === newPath)) DV.entries = [opt, ...DV.entries];
+        drawFiles(true);
+      }
+      d.close();
+      if (onDone) onDone(name);
+      setDriveSync(1);
+      api('POST', '/api/drive/mkdir', { path: targetPath, name }).then(() => {
+        opt._syncing = false;
+        if (DV.path === targetPath) drawFiles(true);
+      }).catch((err) => {
+        if (DV.cache[targetPath]) DV.cache[targetPath].entries = DV.cache[targetPath].entries.filter(x => x.path !== newPath);
+        if (DV.path === targetPath) { DV.entries = DV.entries.filter(x => x.path !== newPath); drawFiles(true); }
+        toast('创建文件夹失败：' + err.message, 'error');
+      }).finally(() => setDriveSync(-1));
     };
     $('#mk-ok', d.el).onclick = goMk;
     $('#mk-n', d.el).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); goMk(); } };
@@ -638,14 +667,14 @@ async function pageDrive(el, rawPath) {
       { icon: 'folder', label: '新建文件夹', run: () => promptMkdir() },
       { icon: 'upload', label: '上传文件…', run: () => $('#dv-upf')?.click() },
       '-',
-      { icon: 'refresh', label: '刷新', run: () => loadDir() },
+      { icon: 'refresh', label: '刷新', run: () => loadDir(true) },
     ]);
   };
   $('#dv-mk').onclick = () => promptMkdir();
-  $('#dv-q').oninput = (e) => { DV.q = e.target.value; drawFiles(); };
-  $$('#dv-sort button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.sort); b.onclick = () => { DV.sort = b.dataset.v; $$('#dv-sort button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(); }; });
-  $$('#dv-view button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.view); b.onclick = () => { DV.view = b.dataset.v; try { localStorage.setItem('gb-view', DV.view); } catch (e) {} $$('#dv-view button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(); }; });
-  $('#dv-ref').onclick = () => loadDir();
+  $('#dv-q').oninput = (e) => { DV.q = e.target.value; drawFiles(true); };
+  $$('#dv-sort button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.sort); b.onclick = () => { DV.sort = b.dataset.v; $$('#dv-sort button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(true); }; });
+  $$('#dv-view button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.view); b.onclick = () => { DV.view = b.dataset.v; try { localStorage.setItem('gb-view', DV.view); } catch (e) {} $$('#dv-view button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(true); }; });
+  $('#dv-ref').onclick = () => loadDir(true);
   drawCrumbs(); drawExtra();
   await loadDir();
 }
@@ -658,21 +687,37 @@ function drawCrumbs() {
   $('#dv-crumbs').innerHTML = `<button data-p="">${esc(S.storage?.root || 'GBackup')}</button>` + parts.map((p, i) => `<span class="sp">${icon('right', 13, '', 2.2)}</span><button data-p="${esc(parts.slice(0, i + 1).join('/'))}">${lbl(i, p)}</button>`).join('');
   $$('#dv-crumbs button').forEach(b => b.onclick = () => go('#/drive' + (b.dataset.p ? '/' + encodeURIComponent(b.dataset.p) : '')));
 }
-async function loadDir() {
+async function loadDir(force = false) {
   const box = $('#dv-files'); if (!box) return;
-  DV.loading = true;
-  box.innerHTML = `<div class="tiles">${Array.from({ length: 6 }, () => `<div class="tile" style="animation:none"><div class="sk" style="width:60px;height:52px;border-radius:10px"></div><div class="sk" style="width:80%;margin-top:10px"></div></div>`).join('')}</div>`;
+  const p = DV.path;
+  const cached = DV.cache[p];
+  if (cached && !force) {
+    DV.entries = cached.entries;
+    if (DV.pendingSel && cached.entries.some(e => e.path === DV.pendingSel)) DV.sel = DV.pendingSel;
+    DV.pendingSel = null;
+    DV.crumbLabels = Object.assign(DV.crumbLabels || {}, cached.crumbs || {});
+    drawCrumbs();
+    drawFiles(true);
+  } else {
+    DV.loading = true;
+    box.innerHTML = `<div class="tiles">${Array.from({ length: 6 }, () => `<div class="tile no-anim"><div class="sk" style="width:56px;height:48px;border-radius:10px"></div><div class="sk" style="width:76%;margin-top:8px"></div></div>`).join('')}</div>`;
+  }
   try {
-    const r = await GET('/api/drive/list?path=' + encodeURIComponent(DV.path));
-    DV.entries = r.entries;
-    if (DV.pendingSel && r.entries.some(e => e.path === DV.pendingSel)) { DV.sel = DV.pendingSel; }
+    const r = await GET('/api/drive/list?path=' + encodeURIComponent(p));
+    const prevSig = cached ? entriesSig(cached.entries) : '';
+    const syncingItems = (DV.cache[p]?.entries || []).filter(x => x._syncing && !r.entries.some(y => y.path === x.path));
+    const merged = syncingItems.length ? [...syncingItems, ...r.entries] : r.entries;
+    DV.cache[p] = { entries: merged, crumbs: r.crumbs || {}, ts: Date.now() };
+    if (DV.path !== p) return;
+    DV.entries = merged;
+    if (DV.pendingSel && merged.some(e => e.path === DV.pendingSel)) DV.sel = DV.pendingSel;
     DV.pendingSel = null;
     DV.crumbLabels = Object.assign(DV.crumbLabels || {}, r.crumbs || {});
-    r.entries.forEach(e => { if (e.label) DV.crumbLabels[e.path] = e.label; });
+    merged.forEach(e => { if (e.label) DV.crumbLabels[e.path] = e.label; });
     drawCrumbs();
-    drawFiles();
+    if (!cached || force || prevSig !== entriesSig(merged)) drawFiles(!!cached);
   } catch (e) {
-    box.innerHTML = `<div class="empty mini"><p>${esc(e.message)}</p>${/配置|服务账号/.test(e.message) ? '<a class="btn pri" style="margin-top:14px" href="#/settings">去设置</a>' : ''}</div>`;
+    if (!cached) box.innerHTML = `<div class="empty mini"><p>${esc(e.message)}</p>${/配置|服务账号/.test(e.message) ? '<a class="btn pri" style="margin-top:14px" href="#/settings">去设置</a>' : ''}</div>`;
   }
   DV.loading = false;
 }
@@ -683,7 +728,7 @@ function sortedEntries() {
 }
 function tileName(e) {
   const p = !e.dir && snapParts(e.name);
-  return p ? `<span>${p.when}</span><span class="ext">${esc(p.ext)}</span>` : `<span>${esc(midEll(e.label || e.name, 24))}</span>`;
+  return p ? `<span>${p.when}</span><span class="ext">${esc(p.ext)}</span>` : `<span>${esc(midEll(e.label || e.name, 22))}</span>`;
 }
 function entryIcon(e, s) {
   if (e.dir) return FOLDER(s);
@@ -695,10 +740,11 @@ function entryIcon(e, s) {
 }
 const isTouchUI = () => window.matchMedia('(hover: none), (pointer: coarse)').matches || window.innerWidth <= 800;
 function entryMeta(e) {
+  if (e._syncing) return '同步中…';
   if (e.dir) return e.size >= 0 ? bytes(e.size) : '文件夹';
   return snapParts(e.name) ? bytes(e.size) : `${bytes(e.size)} · ${fmt(e.mtime)}`;
 }
-function drawFiles() {
+function drawFiles(noAnim = false) {
   const box = $('#dv-files'); if (!box) return;
   const list = sortedEntries();
   if (!list.length) {
@@ -707,9 +753,9 @@ function drawFiles() {
   }
   const key = (e) => esc(e.path);
   if (DV.view === 'grid') {
-    box.innerHTML = `<div class="tiles">${list.map((e, i) => `<div class="tile ${DV.sel === e.path ? 'picked' : ''}" data-p="${key(e)}" style="animation-delay:${Math.min(i, 20) * 18}ms"><button class="tile-more" type="button" title="更多操作">${icon('more', 15)}</button><div class="fi">${entryIcon(e, 62)}</div><div class="nm" title="${esc(e.label || e.name)}">${tileName(e)}</div><div class="meta">${entryMeta(e)}</div></div>`).join('')}</div>`;
+    box.innerHTML = `<div class="tiles">${list.map((e, i) => `<div class="tile${noAnim ? ' no-anim' : ''}${e._syncing ? ' syncing' : ''}${DV.sel === e.path ? ' picked' : ''}" data-p="${key(e)}"${noAnim ? '' : ` style="animation-delay:${Math.min(i, 16) * 14}ms"`}><button class="tile-more" type="button" title="更多操作">${icon('more', 14)}</button><div class="fi">${entryIcon(e, 52)}</div><div class="nm" title="${esc(e.label || e.name)}">${tileName(e)}</div><div class="meta">${entryMeta(e)}</div></div>`).join('')}</div>`;
   } else {
-    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span><span style="width:32px"></span></div>${list.map(e => `<div class="li ${DV.sel === e.path ? 'picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 28)}</div><div class="grow">${(() => { const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span><button class="iconbtn sm row-more" type="button" title="更多操作">${icon('more', 15)}</button></div>`).join('')}</div>`;
+    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span><span style="width:32px"></span></div>${list.map(e => `<div class="li${e._syncing ? ' syncing' : ''}${DV.sel === e.path ? ' picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 26)}</div><div class="grow">${(() => { const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${e._syncing ? '同步中…' : fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span><button class="iconbtn sm row-more" type="button" title="更多操作">${icon('more', 15)}</button></div>`).join('')}</div>`;
   }
   $$('[data-p]', box).forEach(n => {
     const e = DV.entries.find(x => x.path === n.dataset.p);
@@ -796,14 +842,22 @@ async function deleteEntry(e) {
     ? { title: '移入回收站？', body: `<b>${esc(e.label || e.name)}</b> 将被移入回收站（${e.size >= 0 ? bytes(e.size) : '大小未知'}），保留期满前可随时恢复。`, ok: '移入回收站', danger: true }
     : { title: '移入回收站？', body: `<span class="mono">${esc(e.name)}</span><br>${bytes(e.size)} · 保留期满前可在回收站随时恢复。`, ok: '移入回收站', danger: true });
   if (!ok) return;
-  try {
-    const r = await api('POST', '/api/drive/delete', { path: e.path, dir: !!e.dir, size: e.size > 0 ? e.size : 0 });
+  const origDir = DV.path;
+  if (DV.sel === e.path) DV.sel = null;
+  DV.entries = DV.entries.filter(x => x.path !== e.path);
+  if (DV.cache[origDir]) DV.cache[origDir].entries = DV.cache[origDir].entries.filter(x => x.path !== e.path);
+  if (e.dir) Object.keys(DV.cache).forEach(k => { if (k === e.path || k.startsWith(e.path + '/')) delete DV.cache[k]; });
+  drawFiles(true);
+  setDriveSync(1);
+  api('POST', '/api/drive/delete', { path: e.path, dir: !!e.dir, size: e.size > 0 ? e.size : 0 }).then((r) => {
     toast(`已移入回收站（保留 ${r.trash_days || 14} 天）`);
-    DV.sel = null; loadDir();
     loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
     GET('/api/overview').then(updateTop).catch(() => {});
-  }
-  catch (err) { toast(err.message, 'error'); }
+  }).catch((err) => {
+    if (DV.cache[origDir]) DV.cache[origDir].entries = [e, ...DV.cache[origDir].entries];
+    if (DV.path === origDir) { DV.entries = [e, ...DV.entries]; drawFiles(true); }
+    toast('移入回收站失败：' + err.message, 'error');
+  }).finally(() => setDriveSync(-1));
 }
 function showProperties(e) {
   const img = !e.dir && isImg(e.name);
@@ -879,44 +933,85 @@ function openFolderPicker(e, mode) {
     const okBtn = $('#fp-ok', d.el);
     okBtn.disabled = sameMove || selfSub;
   };
+  const renderList = (entries) => {
+    const list = $('#fp-list', d.el); if (!list) return;
+    const dirs = (entries || []).filter(x => x.dir);
+    const rows = [];
+    if (cur) {
+      const up = cur.includes('/') ? cur.split('/').slice(0, -1).join('/') : '';
+      rows.push(`<div class="fp-row" data-go="${esc(up)}">${icon('left', 15, 'muted', 2.2)}<span class="grow muted">返回上一级</span></div>`);
+    }
+    dirs.forEach(f => {
+      const dis = e.dir && (f.path === e.path || f.path.startsWith(e.path + '/'));
+      rows.push(`<div class="fp-row${dis ? ' dis' : ''}" data-go="${esc(f.path)}">${FOLDER(24)}<span class="grow ell">${esc(f.label || f.name)}</span>${icon('right', 14, 'muted', 2)}</div>`);
+    });
+    if (!dirs.length && !cur) list.innerHTML = `<div class="fp-empty">暂无子文件夹，可直接放在根目录或点击右上角新建</div>`;
+    else if (!dirs.length) list.innerHTML = rows.join('') + `<div class="fp-empty" style="min-height:110px">此文件夹下没有子文件夹</div>`;
+    else list.innerHTML = rows.join('');
+    $$('[data-go]', list).forEach(row => row.onclick = () => load(row.dataset.go));
+  };
   const load = async (p) => {
     cur = p;
     drawBar();
     const list = $('#fp-list', d.el);
-    list.innerHTML = `<div class="fp-empty">加载中…</div>`;
-    try {
-      const r = await GET('/api/drive/list?path=' + encodeURIComponent(cur));
-      Object.assign(labels, r.crumbs || {});
-      (r.entries || []).forEach(x => { if (x.label) labels[x.path] = x.label; });
+    const cached = DV.cache[p];
+    if (cached) {
+      Object.assign(labels, cached.crumbs || {});
+      (cached.entries || []).forEach(x => { if (x.label) labels[x.path] = x.label; });
       drawBar();
-      const dirs = (r.entries || []).filter(x => x.dir);
-      const rows = [];
-      if (cur) {
-        const up = cur.includes('/') ? cur.split('/').slice(0, -1).join('/') : '';
-        rows.push(`<div class="fp-row" data-go="${esc(up)}">${icon('left', 15, 'muted', 2.2)}<span class="grow muted">返回上一级</span></div>`);
-      }
-      dirs.forEach(f => {
-        const dis = e.dir && (f.path === e.path || f.path.startsWith(e.path + '/'));
-        rows.push(`<div class="fp-row${dis ? ' dis' : ''}" data-go="${esc(f.path)}">${FOLDER(24)}<span class="grow ell">${esc(f.label || f.name)}</span>${icon('right', 14, 'muted', 2)}</div>`);
-      });
-      if (!dirs.length && !cur) list.innerHTML = `<div class="fp-empty">暂无子文件夹，可直接放在根目录或点击右上角新建</div>`;
-      else if (!dirs.length) list.innerHTML = rows.join('') + `<div class="fp-empty" style="min-height:110px">此文件夹下没有子文件夹</div>`;
-      else list.innerHTML = rows.join('');
-      $$('[data-go]', list).forEach(row => row.onclick = () => load(row.dataset.go));
+      renderList(cached.entries);
+    } else {
+      list.innerHTML = `<div class="fp-empty">加载中…</div>`;
+    }
+    try {
+      const r = await GET('/api/drive/list?path=' + encodeURIComponent(p));
+      const syncingItems = (DV.cache[p]?.entries || []).filter(x => x._syncing && !r.entries.some(y => y.path === x.path));
+      const merged = syncingItems.length ? [...syncingItems, ...r.entries] : r.entries;
+      DV.cache[p] = { entries: merged, crumbs: r.crumbs || {}, ts: Date.now() };
+      if (cur !== p || !d.el.isConnected) return;
+      Object.assign(labels, r.crumbs || {});
+      merged.forEach(x => { if (x.label) labels[x.path] = x.label; });
+      drawBar();
+      renderList(merged);
     } catch (err) {
-      list.innerHTML = `<div class="fp-empty" style="color:var(--red)">${esc(err.message)}</div>`;
+      if (!cached && cur === p && d.el.isConnected) list.innerHTML = `<div class="fp-empty" style="color:var(--red)">${esc(err.message)}</div>`;
     }
   };
-  $('#fp-mk', d.el).onclick = () => DV.promptMkdir(cur, () => load(cur));
-  $('#fp-ok', d.el).onclick = async () => {
-    try {
-      await busy($('#fp-ok', d.el), () => api('POST', isMove ? '/api/drive/move' : '/api/drive/copy', { from: e.path, to_dir: cur, dir: !!e.dir }));
-      d.close();
-      toast(isMove ? '已移动' : '已复制');
-      DV.sel = null;
-      loadDir();
-      loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
-    } catch (err) { toast(err.message, 'error'); }
+  $('#fp-mk', d.el).onclick = () => DV.promptMkdir(cur, () => { if (DV.cache[cur]) renderList(DV.cache[cur].entries); });
+  $('#fp-ok', d.el).onclick = () => {
+    const dest = cur;
+    d.close();
+    if (isMove) {
+      const movedPath = dest ? dest + '/' + e.name : e.name;
+      const moved = Object.assign({}, e, { path: movedPath, _syncing: true });
+      if (DV.sel === e.path) DV.sel = null;
+      if (DV.cache[srcParent]) DV.cache[srcParent].entries = DV.cache[srcParent].entries.filter(x => x.path !== e.path);
+      if (DV.cache[dest]) DV.cache[dest].entries = [moved, ...DV.cache[dest].entries.filter(x => x.path !== movedPath)];
+      if (DV.path === srcParent) { DV.entries = DV.entries.filter(x => x.path !== e.path); drawFiles(true); }
+      else if (DV.path === dest) { DV.entries = [moved, ...DV.entries.filter(x => x.path !== movedPath)]; drawFiles(true); }
+      setDriveSync(1);
+      api('POST', '/api/drive/move', { from: e.path, to_dir: dest, dir: !!e.dir }).then(() => {
+        moved._syncing = false;
+        if (DV.path === dest) drawFiles(true);
+        toast('已移动');
+        loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
+      }).catch((err) => {
+        if (DV.cache[srcParent]) DV.cache[srcParent].entries = [e, ...DV.cache[srcParent].entries];
+        if (DV.cache[dest]) DV.cache[dest].entries = DV.cache[dest].entries.filter(x => x.path !== movedPath);
+        if (DV.path === srcParent) { DV.entries = [e, ...DV.entries]; drawFiles(true); }
+        else if (DV.path === dest) { DV.entries = DV.entries.filter(x => x.path !== movedPath); drawFiles(true); }
+        toast('移动失败：' + err.message, 'error');
+      }).finally(() => setDriveSync(-1));
+    } else {
+      setDriveSync(1);
+      api('POST', '/api/drive/copy', { from: e.path, to_dir: dest, dir: !!e.dir }).then(() => {
+        delete DV.cache[dest];
+        if (DV.path === dest) loadDir(true);
+        toast('已复制');
+        loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
+      }).catch((err) => toast('复制失败：' + err.message, 'error'))
+        .finally(() => setDriveSync(-1));
+    }
   };
   load(cur);
 }
@@ -983,7 +1078,7 @@ async function pageTrash(el) {
       catch (err) { toast(err.message, 'error'); }
     };
     $$('[data-tr-res]').forEach(b => b.onclick = async () => {
-      try { await busy(b, () => api('POST', `/api/trash/${b.dataset.trRes}/restore`)); data.items = data.items.filter(x => x.id !== b.dataset.trRes); toast('已恢复到原位置'); draw(); S.storage = null; GET('/api/overview').then(updateTop).catch(() => {}); }
+      try { await busy(b, () => api('POST', `/api/trash/${b.dataset.trRes}/restore`)); data.items = data.items.filter(x => x.id !== b.dataset.trRes); DV.cache = {}; toast('已恢复到原位置'); draw(); S.storage = null; GET('/api/overview').then(updateTop).catch(() => {}); }
       catch (err) { toast(err.message, 'error'); }
     });
     $$('[data-tr-del]').forEach(b => b.onclick = async () => {
