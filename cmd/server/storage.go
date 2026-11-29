@@ -242,15 +242,19 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 
 func (s *Server) handleStorage(w http.ResponseWriter, r *http.Request) {
 	storageMu.Lock()
-	defer storageMu.Unlock()
-	if storageCache != nil && r.URL.Query().Get("refresh") == "" && time.Since(storageCache.Updated) < 2*time.Minute {
-		writeJSON(w, 200, storageCache)
+	cached := storageCache
+	storageMu.Unlock()
+	if cached != nil && r.URL.Query().Get("refresh") == "" && time.Since(cached.Updated) < 2*time.Minute {
+		writeJSON(w, 200, cached)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	storageCache = s.computeStorage(ctx)
-	writeJSON(w, 200, storageCache)
+	info := s.computeStorage(ctx)
+	storageMu.Lock()
+	storageCache = info
+	storageMu.Unlock()
+	writeJSON(w, 200, info)
 }
 
 func invalidateStorage() {

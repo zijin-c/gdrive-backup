@@ -342,7 +342,6 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.st.mu.Lock()
-	defer s.st.mu.Unlock()
 	agents := s.st.S.Agents[:0]
 	for _, a := range s.st.S.Agents {
 		if a.ID != id {
@@ -364,6 +363,7 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.st.Save()
+	s.st.mu.Unlock()
 	invalidateStorage()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -796,12 +796,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return v, true
 	}
 	s.st.mu.Lock()
-	defer s.st.mu.Unlock()
 	c := &s.st.S.Settings
 	if v, ok := str("sa_json"); ok {
 		if v != "" {
 			var sa map[string]any
 			if json.Unmarshal([]byte(v), &sa) != nil || sa["type"] != "service_account" || sa["private_key"] == nil {
+				s.st.mu.Unlock()
 				writeErr(w, 400, "这不是有效的服务账号 JSON 密钥文件")
 				return
 			}
@@ -827,11 +827,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if v, ok := str("enc_password"); ok {
 		if c.EncPassword != "" && v != c.EncPassword {
 			if old, _ := str("enc_password_old"); old != c.EncPassword {
+				s.st.mu.Unlock()
 				writeErr(w, 400, "修改加密密码需要输入原密码（旧的备份仍需要用旧密码解密）")
 				return
 			}
 		}
 		if len(v) < 8 {
+			s.st.mu.Unlock()
 			writeErr(w, 400, "加密密码至少 8 位")
 			return
 		}
@@ -873,6 +875,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		c.PublicURL = strings.TrimRight(v, "/")
 	}
 	s.st.Save()
+	s.st.mu.Unlock()
 	invalidateStorage()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
