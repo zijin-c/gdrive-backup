@@ -440,6 +440,15 @@ func (s *Server) handleSaveJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
+	in.Folder = strings.TrimSpace(in.Folder)
+	if in.Folder != "" {
+		clean, err := cleanDrivePath(in.Folder)
+		if err != nil || clean == trashFolder || strings.HasPrefix(clean, trashFolder+"/") {
+			writeErr(w, 400, "云盘存放目录不合法")
+			return
+		}
+		in.Folder = clean
+	}
 	in.Paths = cleanList(in.Paths)
 	in.Excludes = cleanList(in.Excludes)
 	if in.Name == "" {
@@ -496,13 +505,21 @@ func (s *Server) handleSaveJob(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		j = &Job{CreatedAt: time.Now()}
 		j.ID = newID(6)
-		j.Folder = path.Join(proto.Slug(a.Name), proto.Slug(in.Name)+"-"+j.ID[:4])
+		if in.Folder != "" {
+			j.Folder = in.Folder
+		} else {
+			base := strings.Trim(s.st.S.Settings.BackupFolder, "/")
+			j.Folder = path.Join(base, proto.Slug(a.Name), proto.Slug(in.Name)+"-"+j.ID[:4])
+		}
 		s.st.S.Jobs = append(s.st.S.Jobs, j)
 	} else {
 		j = s.st.Job(id)
 		if j == nil {
 			writeErr(w, 404, "任务不存在")
 			return
+		}
+		if in.Folder != "" {
+			j.Folder = in.Folder
 		}
 	}
 	keep := struct {
@@ -720,6 +737,7 @@ type settingsView struct {
 	SharedDrive   string `json:"shared_drive_name"`
 	Impersonate   string `json:"impersonate"`
 	RootFolder    string `json:"root_folder"`
+	BackupFolder  string `json:"backup_folder"`
 	HasEncPass    bool   `json:"has_enc_password"`
 	TGToken       string `json:"tg_token"`
 	TGChat        string `json:"tg_chat"`
@@ -756,7 +774,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, settingsView{
 		SAEmail: email, SAProject: proj, SharedDriveID: c.SharedDriveID, SharedDrive: c.SharedDrive,
-		Impersonate: c.Impersonate, RootFolder: c.RootFolder, HasEncPass: c.EncPassword != "",
+		Impersonate: c.Impersonate, RootFolder: c.RootFolder, BackupFolder: c.BackupFolder, HasEncPass: c.EncPassword != "",
 		TGToken: tok, TGChat: c.TGChat, Webhook: c.Webhook, NotifySuccess: c.NotifySuccess,
 		NotifyOffline: c.NotifyOffline, PublicURL: c.PublicURL, DevRemote: env("GB_DEV_REMOTE", ""),
 		AIProvider: c.AIProvider, AIBaseURL: c.AIBaseURL, AIKey: mask(c.AIKey), AIModel: c.AIModel, AIReady: c.AIKey != "",
@@ -826,6 +844,18 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			v = "GBackup"
 		}
 		c.RootFolder = v
+	}
+	if v, ok := str("backup_folder"); ok {
+		if v != "" {
+			clean, err := cleanDrivePath(v)
+			if err != nil || clean == trashFolder || strings.HasPrefix(clean, trashFolder+"/") {
+				s.st.mu.Unlock()
+				writeErr(w, 400, "服务器备份目录不合法")
+				return
+			}
+			v = clean
+		}
+		c.BackupFolder = v
 	}
 	if v, ok := str("enc_password"); ok {
 		if c.EncPassword != "" && v != c.EncPassword {

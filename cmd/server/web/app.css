@@ -378,15 +378,15 @@ svg { display: block; flex-shrink: 0; }
 .upbar { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 14px; background: var(--card); box-shadow: var(--sh-1); margin-bottom: 14px; }
 .upbar .ub { flex: 1; height: 6px; border-radius: 6px; background: var(--fill-2); overflow: hidden; }
 .upbar .ub i { display: block; height: 100%; background: var(--blue); border-radius: 6px; transition: width .15s linear; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, 108px); gap: 4px 6px; padding: 12px; min-height: 420px; align-content: start; align-items: start; }
-.tile { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 8px 4px 7px; border-radius: 12px; cursor: default; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: background .2s, opacity .2s, transform .4s var(--spring); animation: pop-in .32s cubic-bezier(.3, .7, .4, 1) both; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, 104px); gap: 6px; padding: 14px; min-height: 420px; align-content: start; align-items: start; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 10px 8px; border-radius: 12px; cursor: default; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: background .2s, opacity .2s, transform .4s var(--spring); animation: pop-in .32s cubic-bezier(.3, .7, .4, 1) both; }
 .tile.no-anim { animation: none; }
 .tile.syncing, .flist .li.syncing { opacity: .62; }
 .tile:hover { background: var(--fill-3); }
 .tile:active { transform: scale(.95); }
 .tile.picked { background: var(--blue-soft); }
-.tile .fi { width: 64px; height: 48px; display: grid; place-items: center; margin-bottom: 4px; position: relative; }
-.fi-img { width: 64px; height: 48px; border-radius: 9px; overflow: hidden; background: var(--fill-2); border: .5px solid var(--sep); box-shadow: 0 2px 8px rgba(0, 0, 0, .06); display: grid; place-items: center; }
+.tile .fi { width: 58px; height: 48px; display: grid; place-items: center; margin-bottom: 6px; position: relative; }
+.fi-img { width: 58px; height: 48px; border-radius: 9px; overflow: hidden; background: var(--fill-2); border: .5px solid var(--sep); box-shadow: 0 2px 8px rgba(0, 0, 0, .06); display: grid; place-items: center; }
 .fi-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .fi-s-img { width: 30px; height: 30px; border-radius: 7px; overflow: hidden; background: var(--fill-2); border: .5px solid var(--sep); display: grid; place-items: center; flex-shrink: 0; }
 .fi-s-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -711,13 +711,10 @@ svg.i { stroke-width: 1.85; }
 .avatar svg.i { width: 18px; height: 18px; stroke-width: 2; }
 .lead-ic { width: 36px; height: 36px; display: grid; place-items: center; flex-shrink: 0; }
 
-/* ---------- file tiles: fixed rhythm so every tile is the same height ---------- */
-.tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; }
-.tile { height: 152px; padding: 14px 10px 10px; justify-content: flex-start; }
-.tile .fi { width: 72px; height: 62px; margin-bottom: 8px; display: grid; place-items: center; }
-.tile .nm { height: 2.6em; line-height: 1.3; font-size: var(--fs-sm); display: flex; align-items: flex-start; justify-content: center; }
+/* ---------- file tiles: clean text clamping ---------- */
+.tile .nm { line-height: 1.3; font-size: var(--fs-sm); display: flex; align-items: center; justify-content: center; max-width: 100%; }
 .tile .nm > span { max-height: 2.6em; overflow: hidden; }
-.tile .meta { height: 1.4em; line-height: 1.4; margin-top: 2px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.tile .meta { line-height: 1.35; margin-top: 2px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .inspector .props .kv { font-size: var(--fs-sm); min-height: 40px; }
 .inspector .props .kv .v { color: var(--label); }
 

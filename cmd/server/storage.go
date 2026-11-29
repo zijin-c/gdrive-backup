@@ -85,9 +85,11 @@ func (s *Server) folderLabels() (agents map[string][2]string, jobs map[string][2
 	agents, jobs = map[string][2]string{}, map[string][2]string{}
 	for _, j := range s.st.S.Jobs {
 		jobs[j.Folder] = [2]string{j.Name, j.ID}
-		top := strings.SplitN(j.Folder, "/", 2)[0]
-		if a := s.st.Agent(j.AgentID); a != nil {
-			agents[top] = [2]string{a.Name, a.ID}
+		parent := path.Dir(j.Folder)
+		if parent != "." && parent != "" {
+			if a := s.st.Agent(j.AgentID); a != nil {
+				agents[parent] = [2]string{a.Name, a.ID}
+			}
 		}
 	}
 	for _, a := range s.st.S.Agents {
@@ -206,20 +208,34 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 				g.Latest = it.ModTime
 			}
 		}
-		if len(parts) >= 3 {
-			jk := parts[0] + "/" + parts[1]
-			g := jb[jk]
-			if g == nil {
-				g = &usageGroup{Key: jk, Name: parts[1]}
-				if l, ok := jobLbl[jk]; ok {
-					g.Name, g.ID = l[0], l[1]
+		jk := path.Dir(it.Path)
+		if jk == "." {
+			jk = ""
+		}
+		if jk != "" {
+			if l, ok := jobLbl[jk]; ok {
+				g := jb[jk]
+				if g == nil {
+					g = &usageGroup{Key: jk, Name: l[0], ID: l[1]}
+					jb[jk] = g
 				}
-				jb[jk] = g
-			}
-			g.Bytes += it.Size
-			g.Files++
-			if it.ModTime.After(g.Latest) {
-				g.Latest = it.ModTime
+				g.Bytes += it.Size
+				g.Files++
+				if it.ModTime.After(g.Latest) {
+					g.Latest = it.ModTime
+				}
+			} else if len(parts) >= 3 {
+				jk2 := parts[0] + "/" + parts[1]
+				g := jb[jk2]
+				if g == nil {
+					g = &usageGroup{Key: jk2, Name: parts[1]}
+					jb[jk2] = g
+				}
+				g.Bytes += it.Size
+				g.Files++
+				if it.ModTime.After(g.Latest) {
+					g.Latest = it.ModTime
+				}
 			}
 		}
 	}

@@ -19,6 +19,7 @@ type Settings struct {
 	SharedDrive   string `json:"shared_drive_name"`
 	Impersonate   string `json:"impersonate"`
 	RootFolder    string `json:"root_folder"`
+	BackupFolder  string `json:"backup_folder"`
 	EncPassword   string `json:"enc_password"`
 	TGToken       string `json:"tg_token"`
 	TGChat        string `json:"tg_chat"`

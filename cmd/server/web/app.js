@@ -1400,6 +1400,7 @@ GB.editJob = async (id, preset = {}) => {
       </div></div>
       <div class="group"><div class="list-h">计划</div><div class="box stack" style="gap:12px">${seg('sched', [['daily', '每天'], ['hourly', '每隔几小时'], ['weekly', '每周'], ['manual', '仅手动']], s.schedule.kind)}<div id="sf"></div></div></div>
       <div class="group"><div class="list-h">存储</div><div class="box stack">
+        <div class="field"><label>云盘存放目录</label><input class="inp mono" id="f-folder" value="${esc(s.folder || '')}" placeholder="${esc((settings.backup_folder ? settings.backup_folder + '/' : '') + '服务器名/任务名（留空自动生成）')}"><div class="help">相对于云盘根目录 <code>${esc(settings.root_folder || 'GBackup')}</code>，例如 <code>VPS/Daisiki-年/opt</code></div></div>
         <div class="f2"><div class="field"><label>保留最近</label><div class="row"><div class="stepper"><button type="button" data-step="-1">−</button><input id="f-keep" value="${s.keep_last}" inputmode="numeric"><button type="button" data-step="1">+</button></div><span class="small muted">份快照</span></div></div>
           <div class="field"><label>压缩</label>${seg('comp', [['zstd', 'zstd'], ['gzip', 'gzip'], ['none', '不压缩']], s.compression)}</div></div>
         <div class="opt"><div><div class="t">AES-256 加密</div><div class="d">${settings.has_enc_password ? '上传前在服务器本地加密，Google 无法读取内容' : '先在「设置 → 加密」里设置密码'}</div></div><label class="switch"><input type="checkbox" id="f-enc" ${s.encrypt ? 'checked' : ''} ${settings.has_enc_password ? '' : 'disabled'}><span></span></label></div>
@@ -1471,7 +1472,7 @@ GB.editJob = async (id, preset = {}) => {
     const pi = $('#paths input', d.el).value.trim(); if (pi && !s.paths.includes(pi)) s.paths.push(pi);
     const ei = $('#excl input', d.el).value.trim(); if (ei && !s.excludes.includes(ei)) s.excludes.push(ei);
     readDB(); readSched();
-    const body = { ...s, name: E('#f-name').value.trim(), agent_id: E('#f-agent').value, keep_last: +E('#f-keep').value || 7, encrypt: E('#f-enc').checked, enabled: E('#f-en').checked, bwlimit: E('#f-bw').value.trim(), pre_cmd: E('#f-pre').value, post_cmd: E('#f-post').value };
+    const body = { ...s, name: E('#f-name').value.trim(), agent_id: E('#f-agent').value, folder: E('#f-folder').value.trim(), keep_last: +E('#f-keep').value || 7, encrypt: E('#f-enc').checked, enabled: E('#f-en').checked, bwlimit: E('#f-bw').value.trim(), pre_cmd: E('#f-pre').value, post_cmd: E('#f-post').value };
     if (!body.name) { const i = E('#f-name'); i.focus(); i.classList.remove('shake'); void i.offsetWidth; i.classList.add('shake'); return toast('请填写任务名称', 'error'); }
     try {
       const saved = await busy(btn, () => id ? api('PUT', '/api/jobs/' + id, body) : api('POST', '/api/jobs', body));
@@ -1678,7 +1679,10 @@ async function pageSettings(el) {
               <div class="help" id="sd-h">${s.shared_drive_name ? `当前：<b>${esc(s.shared_drive_name)}</b>` : '在浏览器打开共享云端硬盘时，地址栏 folders/ 后面的那一串'}</div></div>
             <div class="field" id="m-imp" style="${mode === 'imp' ? '' : 'display:none'}"><label>模拟的用户邮箱</label><input class="inp" id="imp" value="${esc(s.impersonate)}" placeholder="backup@yourcompany.com">
               <div class="help">需要超级管理员在 Admin 控制台「安全 → API 控制 → 全网域委派」中，为服务账号的 Client ID 授权 <code>https://www.googleapis.com/auth/drive</code>。</div></div>
-            <div class="field"><label>根目录</label><input class="inp" id="root" value="${esc(s.root_folder)}" placeholder="GBackup" style="max-width:280px"></div>
+            <div class="f2" style="max-width:560px">
+              <div class="field"><label>根目录</label><input class="inp" id="root" value="${esc(s.root_folder)}" placeholder="GBackup"></div>
+              <div class="field"><label>服务器备份目录</label><input class="inp" id="bfold" value="${esc(s.backup_folder || '')}" placeholder="例如 VPS（留空放根目录）"></div>
+            </div>
             <div id="dt"></div>
             <div class="row"><button class="btn pri" id="d-save">保存</button><button class="btn" id="d-test">测试连接</button></div>
           </div>
@@ -1796,7 +1800,7 @@ async function pageSettings(el) {
   const bindCard = (email) => { const c = $('#sa-cp'); if (c) c.onclick = () => copyText(email); const ch = $('#sa-ch'); if (ch) ch.onclick = () => { $('#sa').innerHTML = saDrop(); bindDrop(); }; };
   bindDrop(); bindCard(s.sa_email);
   $$('#dm button').forEach(b => b.onclick = () => { dmode = b.dataset.v; $$('#dm button').forEach(x => x.classList.toggle('on', x === b)); $('#m-shared').style.display = dmode === 'shared' ? '' : 'none'; $('#m-imp').style.display = dmode === 'imp' ? '' : 'none'; });
-  const dBody = () => { const b = { root_folder: $('#root').value }; if (saJSON) b.sa_json = saJSON; if (dmode === 'shared') Object.assign(b, { shared_drive_id: $('#sd').value, shared_drive_name: $('#sdn').value, impersonate: '' }); else Object.assign(b, { impersonate: $('#imp').value, shared_drive_id: '', shared_drive_name: '' }); return b; };
+  const dBody = () => { const b = { root_folder: $('#root').value, backup_folder: $('#bfold').value }; if (saJSON) b.sa_json = saJSON; if (dmode === 'shared') Object.assign(b, { shared_drive_id: $('#sd').value, shared_drive_name: $('#sdn').value, impersonate: '' }); else Object.assign(b, { impersonate: $('#imp').value, shared_drive_id: '', shared_drive_name: '' }); return b; };
   $('#sd-d').onclick = async (e) => {
     try {
       if (saJSON) { await api('PUT', '/api/settings', { sa_json: saJSON }); saJSON = null; }
