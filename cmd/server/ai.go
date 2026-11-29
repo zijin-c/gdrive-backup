@@ -608,7 +608,7 @@ func (s *Server) handleTestAI(w http.ResponseWriter, r *http.Request) {
 		err = s.chatOpenAI(ctx, cf, hist, collect)
 	}
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]string{"reply": strings.TrimSpace(text), "model": cf.Model, "provider": cf.Provider})
