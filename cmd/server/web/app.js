@@ -1559,7 +1559,7 @@ function actionCard(a, mi, pi) {
     <div class="ab">${state ? `<span class="res ${state === 'failed' ? 'bad' : ''}">${icon(state === 'failed' ? 'x' : 'check', 14, '', 2.4)}${esc(a.result || (state === 'dismissed' ? '已忽略' : '已执行'))}</span>` :
       `<button class="btn sm ${a.action === 'delete_job' ? 'solid-red' : 'pri'}" data-act="${mi}:${pi}">${editor ? '打开编辑器检查' : '执行'}</button><button class="btn sm gray" data-dis="${mi}:${pi}">忽略</button>`}</div></div>`;
 }
-function renderChat(scroll) {
+function renderChat(scroll, silent = false) {
   const w = $('#chatwin'); if (!w) return;
   const ready = S.overview ? S.overview.ai_ready : true;
   const QS = ['最近有失败的备份吗？原因是什么？', '云盘空间够用吗？哪些占用最多？', '帮我为一台服务器设计备份方案', '总结一下这周的备份情况'];
@@ -1576,30 +1576,46 @@ function renderChat(scroll) {
   }).join('') : `<div class="cw-intro"><div class="av">${ficon('sparkle', 30)}</div><h4>你好，我是备份助手</h4><p>可以帮你查任务和日志、分析失败原因、看云盘空间、设计备份方案。改动前我都会先问你。</p>
       ${ready ? '' : `<div class="note warn" style="text-align:left;margin-bottom:14px">${icon('key', 16)}<div>还没有配置 API Key。<a class="link" onclick="GB.gotoAISettings()">去设置</a></div></div>`}
       <div class="qs">${QS.map(q => `<button data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div></div>`;
-  const keep = $('#cw-in', w)?.value || '';
-  w.innerHTML = `<div class="cw-head"><span class="av">${ficon('sparkle', 17)}</span><div class="grow"><b>备份助手</b><span class="s">${AI.busy ? '正在思考…' : '随时为你服务'}</span></div>
-      ${AI.msgs.length && !AI.busy ? `<button class="iconbtn" id="cw-new" title="新对话">${icon('newchat', 17)}</button>` : ''}
-      <button class="iconbtn hide-m" id="cw-big" title="${AI.big ? '缩小' : '放大'}">${icon(AI.big ? 'shrink' : 'expand', 16)}</button>
-      <button class="iconbtn" onclick="GB.toggleAI(false)" title="关闭">${icon('x', 16, '', 2.2)}</button></div>
-    <div class="cw-body" id="cw-b">${body}</div>
-    <div class="cw-foot"><div class="cw-input"><textarea id="cw-in" rows="1" placeholder="问点什么…" ${AI.busy ? 'disabled' : ''}></textarea>
-      ${AI.busy ? `<button class="send" id="cw-stop" title="停止" style="background:var(--label)">${icon('x', 14, '', 3)}</button>` : `<button class="send" id="cw-send" title="发送" disabled>${icon('send', 16, '', 2.6)}</button>`}</div>
-      <div class="cw-hint">Enter 发送 · Shift+Enter 换行 · 修改操作都需要你确认</div></div>`;
-  const b = $('#cw-b', w);
+  let b = $('#cw-b', w);
+  if (!b) {
+    w.innerHTML = `<div class="cw-head"><span class="av">${ficon('sparkle', 17)}</span><div class="grow"><b>备份助手</b><span class="s" id="cw-st"></span></div>
+        <button class="iconbtn" id="cw-new" title="新对话" style="display:none">${icon('newchat', 17)}</button>
+        <button class="iconbtn hide-m" id="cw-big" title="放大">${icon('expand', 16)}</button>
+        <button class="iconbtn" onclick="GB.toggleAI(false)" title="关闭">${icon('x', 16, '', 2.2)}</button></div>
+      <div class="cw-body" id="cw-b"></div>
+      <div class="cw-foot"><div class="cw-input"><textarea id="cw-in" rows="1" placeholder="问点什么…"></textarea>
+        <button class="send" id="cw-act"></button></div>
+        <div class="cw-hint">Enter 发送 · Shift+Enter 换行 · 修改操作都需要你确认</div></div>`;
+    b = $('#cw-b', w);
+    const ta = $('#cw-in', w);
+    ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; if (!AI.busy) $('#cw-act', w).disabled = !ta.value.trim(); };
+    ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendAI(ta.value); } };
+    $('#cw-new', w).onclick = () => { AI.msgs = []; saveChat(); renderChat(false, true); };
+    $('#cw-big', w).onclick = () => { AI.big = !AI.big; w.classList.toggle('big', AI.big); renderChat(true, true); };
+  }
+  $('#cw-st', w).textContent = AI.busy ? '正在思考…' : '随时为你服务';
+  $('#cw-new', w).style.display = AI.msgs.length && !AI.busy ? '' : 'none';
+  const bg = $('#cw-big', w);
+  bg.title = AI.big ? '缩小' : '放大';
+  bg.innerHTML = icon(AI.big ? 'shrink' : 'expand', 16);
+  const ta = $('#cw-in', w), ab = $('#cw-act', w);
+  ta.disabled = AI.busy;
+  if (AI.busy) {
+    ta.value = ''; ta.style.height = 'auto';
+    ab.title = '停止'; ab.style.background = 'var(--label)'; ab.disabled = false;
+    ab.innerHTML = icon('x', 14, '', 3);
+    ab.onclick = () => AI.ctrl && AI.ctrl.abort();
+  } else {
+    ab.title = '发送'; ab.style.background = ''; ab.disabled = !ta.value.trim();
+    ab.innerHTML = icon('send', 16, '', 2.6);
+    ab.onclick = () => sendAI(ta.value);
+  }
+  b.classList.toggle('no-anim', silent);
+  b.innerHTML = body;
   if (scroll) b.scrollTop = b.scrollHeight;
-  const ta = $('#cw-in', w), sb = $('#cw-send', w);
-  ta.value = AI.busy ? '' : keep;
-  const sync = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; if (sb) sb.disabled = !ta.value.trim(); };
-  sync();
-  ta.oninput = sync;
-  ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendAI(ta.value); } };
-  if (sb) sb.onclick = () => sendAI(ta.value);
-  const stop = $('#cw-stop', w); if (stop) stop.onclick = () => AI.ctrl && AI.ctrl.abort();
-  const nw = $('#cw-new', w); if (nw) nw.onclick = () => { AI.msgs = []; saveChat(); renderChat(); };
-  const bg = $('#cw-big', w); if (bg) bg.onclick = () => { AI.big = !AI.big; w.classList.toggle('big', AI.big); renderChat(true); };
-  $$('[data-q]', w).forEach(x => x.onclick = () => sendAI(x.dataset.q));
-  $$('[data-act]', w).forEach(x => x.onclick = () => runAction(x.dataset.act, x));
-  $$('[data-dis]', w).forEach(x => x.onclick = () => { const [mi, pi] = x.dataset.dis.split(':').map(Number); AI.msgs[mi].parts[pi].action.state = 'dismissed'; saveChat(); renderChat(); });
+  $$('[data-q]', b).forEach(x => x.onclick = () => sendAI(x.dataset.q));
+  $$('[data-act]', b).forEach(x => x.onclick = () => runAction(x.dataset.act, x));
+  $$('[data-dis]', b).forEach(x => x.onclick = () => { const [mi, pi] = x.dataset.dis.split(':').map(Number); AI.msgs[mi].parts[pi].action.state = 'dismissed'; saveChat(); renderChat(false, true); });
 }
 async function sendAI(text) {
   text = String(text || '').trim();
@@ -1632,16 +1648,16 @@ async function sendAI(text) {
         else if (ev.t === 'text') { doneSteps(); m.parts.push({ type: 'text', text: ev.text }); }
         else if (ev.t === 'action') m.parts.push({ type: 'action', action: ev.action });
         else if (ev.t === 'error') m.error = ev.error;
-        renderChat(true);
+        renderChat(true, true);
       }
     }
   } catch (e) { m.error = e.name === 'AbortError' ? '已停止' : e.message; }
-  finally { doneSteps(); m.pending = false; AI.busy = false; AI.ctrl = null; saveChat(); renderChat(true); setTimeout(() => $('#cw-in')?.focus(), 30); }
+  finally { doneSteps(); m.pending = false; AI.busy = false; AI.ctrl = null; saveChat(); renderChat(true, true); setTimeout(() => $('#cw-in')?.focus(), 30); }
 }
 async function runAction(key, btn) {
   const [mi, pi] = key.split(':').map(Number);
   const a = AI.msgs[mi].parts[pi].action, p = a.params || {};
-  const finish = (state, result) => { a.state = state; a.result = result; saveChat(); renderChat(); };
+  const finish = (state, result) => { a.state = state; a.result = result; saveChat(); renderChat(false, true); };
   try {
     switch (a.action) {
       case 'run_job': { const r = await busy(btn, () => api('POST', `/api/jobs/${p.job_id}/run`)); finish('done', '已开始运行'); GB.showRun(r.id); break; }

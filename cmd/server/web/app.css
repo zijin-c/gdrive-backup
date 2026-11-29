@@ -569,6 +569,7 @@ details.more[open] summary { margin-bottom: 12px; }
 .cw-head b { font-size: var(--fs-md); font-weight: 600; display: block; line-height: 1.2; }
 .cw-head .s { font-size: var(--fs-xs); color: var(--label-3); }
 .cw-body { flex: 1; overflow-y: auto; padding: 16px 14px 8px; display: flex; flex-direction: column; gap: 10px; }
+.cw-body.no-anim .bub-u, .cw-body.no-anim .bub-a, .cw-body.no-anim .step, .cw-body.no-anim .act { animation: none !important; }
 .bub-u { align-self: flex-end; max-width: 80%; background: var(--blue); color: #fff; padding: 8px 14px; border-radius: 20px 20px 6px 20px; font-size: var(--fs-base); white-space: pre-wrap; word-break: break-word; animation: bub .55s cubic-bezier(.3, .7, .4, 1) both; transform-origin: bottom right; }
 .bub-a { align-self: flex-start; max-width: 92%; animation: bub .55s cubic-bezier(.3, .7, .4, 1) both; transform-origin: bottom left; }
 .bub-a .txt { background: var(--fill-2); padding: 9px 14px; border-radius: 20px 20px 20px 6px; font-size: var(--fs-base); line-height: 1.6; word-break: break-word; }
