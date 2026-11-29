@@ -572,34 +572,55 @@ async function pageDrive(el, rawPath) {
     const files = [...(fileList || [])];
     if (!files.length) return;
     const bar = $('#dv-upbar');
+    const CHUNK = 50 * 1024 * 1024;
+    const sendBlob = (url, blob, onProg) => new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && onProg) onProg(ev.loaded); };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) return resolve();
+        if (xhr.status === 401) { showLogin(); return reject(new Error('请先登录')); }
+        if (xhr.status === 413) return reject(new Error('分片超过网关请求大小限制'));
+        let msg = `上传失败（${xhr.status}）`;
+        try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
+        reject(new Error(msg));
+      };
+      xhr.onerror = () => reject(new Error('网络中断，上传失败'));
+      xhr.send(blob);
+    });
+    const setProg = (loaded, total, extra = '') => {
+      const pct = total > 0 ? Math.min(99, Math.round(loaded / total * 100)) : 0;
+      const p = $('#up-p'), t = $('#up-pct'), m = $('#up-m');
+      if (p) p.style.width = pct + '%';
+      if (t) t.textContent = pct + '%';
+      if (m) m.textContent = extra || `${bytes(loaded)} / ${bytes(total)}`;
+    };
     let ok = 0;
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       if (bar) bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600">正在上传 (${i + 1}/${files.length})：${esc(f.name)}</div><div class="xs muted" id="up-m">${bytes(f.size)}</div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right">0%</span></div>`;
       try {
-        await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', `/api/drive/upload?path=${encodeURIComponent(DV.path)}&name=${encodeURIComponent(f.name)}`);
-          xhr.withCredentials = true;
-          xhr.upload.onprogress = (ev) => {
-            if (!ev.lengthComputable) return;
-            const pct = Math.min(99, Math.round(ev.loaded / ev.total * 100));
-            const p = $('#up-p'), t = $('#up-pct'), m = $('#up-m');
-            if (p) p.style.width = pct + '%';
-            if (t) t.textContent = pct + '%';
-            if (m) m.textContent = `${bytes(ev.loaded)} / ${bytes(ev.total)}`;
-          };
-          xhr.onload = () => {
-            if (xhr.status >= 200 && xhr.status < 300) return resolve();
-            if (xhr.status === 401) { showLogin(); return reject(new Error('请先登录')); }
-            if (xhr.status === 413) return reject(new Error('文件超过 Cloudflare 100MB 单次上传限制'));
-            let msg = `上传失败（${xhr.status}）`;
-            try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
-            reject(new Error(msg));
-          };
-          xhr.onerror = () => reject(new Error('网络中断，上传失败'));
-          xhr.send(f);
-        });
+        if (f.size <= CHUNK) {
+          await sendBlob(`/api/drive/upload?path=${encodeURIComponent(DV.path)}&name=${encodeURIComponent(f.name)}`, f, (loaded) => setProg(loaded, f.size));
+        } else {
+          const init = await api('POST', '/api/drive/upload/init', { path: DV.path, name: f.name });
+          const step = init.chunk_size || CHUNK;
+          const totalChunks = Math.ceil(f.size / step);
+          try {
+            for (let off = 0, idx = 0; off < f.size; off += step, idx++) {
+              const slice = f.slice(off, Math.min(f.size, off + step));
+              await sendBlob(`/api/drive/upload/${encodeURIComponent(init.id)}/chunk`, slice, (loaded) => {
+                setProg(off + loaded, f.size, `${bytes(off + loaded)} / ${bytes(f.size)} · 分片 ${idx + 1}/${totalChunks}`);
+              });
+            }
+            setProg(f.size, f.size, '正在写入 Google Drive…');
+            await api('POST', `/api/drive/upload/${encodeURIComponent(init.id)}/finish`);
+          } catch (err) {
+            api('DELETE', `/api/drive/upload/${encodeURIComponent(init.id)}`).catch(() => {});
+            throw err;
+          }
+        }
         ok++;
       } catch (err) { toast(`${f.name}：${err.message}`, 'error'); }
     }
