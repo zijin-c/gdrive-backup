@@ -1,0 +1,230 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"gbackup/internal/proto"
+)
+
+type Settings struct {
+	SAJSON        string `json:"sa_json"`
+	SharedDriveID string `json:"shared_drive_id"`
+	SharedDrive   string `json:"shared_drive_name"`
+	Impersonate   string `json:"impersonate"`
+	RootFolder    string `json:"root_folder"`
+	EncPassword   string `json:"enc_password"`
+	TGToken       string `json:"tg_token"`
+	TGChat        string `json:"tg_chat"`
+	Webhook       string `json:"webhook"`
+	NotifySuccess bool   `json:"notify_success"`
+	NotifyOffline bool   `json:"notify_offline"`
+	PasswordHash  string `json:"password_hash"`
+	PublicURL     string `json:"public_url"`
+	AIProvider    string `json:"ai_provider"` // anthropic | openai
+	AIBaseURL     string `json:"ai_base_url"`
+	AIKey         string `json:"ai_key"`
+	AIModel       string `json:"ai_model"`
+}
+
+type Agent struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Token     string    `json:"token"`
+	Hostname  string    `json:"hostname"`
+	OS        string    `json:"os"`
+	Arch      string    `json:"arch"`
+	Kernel    string    `json:"kernel"`
+	Version   string    `json:"version"`
+	Rclone    string    `json:"rclone"`
+	Tools     []string  `json:"tools"`
+	IP        string    `json:"ip"`
+	DiskFree  int64     `json:"disk_free"`
+	DiskSize  int64     `json:"disk_size"`
+	CreatedAt time.Time `json:"created_at"`
+	LastSeen  time.Time `json:"last_seen"`
+	Alerted   bool      `json:"alerted"`
+}
+
+type Schedule struct {
+	Kind    string `json:"kind"` // manual | hourly | daily | weekly
+	Every   int    `json:"every"`
+	Time    string `json:"time"`
+	Weekday int    `json:"weekday"`
+}
+
+type Job struct {
+	proto.JobSpec
+	AgentID    string    `json:"agent_id"`
+	Schedule   Schedule  `json:"schedule"`
+	Enabled    bool      `json:"enabled"`
+	CreatedAt  time.Time `json:"created_at"`
+	NextRun    time.Time `json:"next_run"`
+	LastRun    time.Time `json:"last_run"`
+	LastStatus string    `json:"last_status"`
+	LastSize   int64     `json:"last_size"`
+}
+
+type Run struct {
+	ID       string    `json:"id"`
+	Type     string    `json:"type"` // backup | restore
+	JobID    string    `json:"job_id"`
+	AgentID  string    `json:"agent_id"`
+	Trigger  string    `json:"trigger"` // schedule | manual
+	Status   string    `json:"status"`  // queued | running | success | failed
+	Phase    string    `json:"phase"`
+	Snapshot string    `json:"snapshot"`
+	Target   string    `json:"target,omitempty"`
+	Error    string    `json:"error"`
+	Size     int64     `json:"size"`
+	Bytes    int64     `json:"bytes"`
+	Created  time.Time `json:"created"`
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+}
+
+type Session struct {
+	Expires time.Time `json:"expires"`
+}
+
+type State struct {
+	Settings Settings            `json:"settings"`
+	Agents   []*Agent            `json:"agents"`
+	Jobs     []*Job              `json:"jobs"`
+	Runs     []*Run              `json:"runs"`
+	Sessions map[string]*Session `json:"sessions"`
+}
+
+const maxRuns = 3000
+
+// Store is a tiny JSON-file database. Fine for dozens of servers and thousands of runs.
+type Store struct {
+	mu   sync.Mutex
+	path string
+	dir  string
+	S    State
+}
+
+func OpenStore(dir string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o700); err != nil {
+		return nil, err
+	}
+	st := &Store{path: filepath.Join(dir, "state.json"), dir: dir}
+	b, err := os.ReadFile(st.path)
+	if err == nil {
+		if err := json.Unmarshal(b, &st.S); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if st.S.Sessions == nil {
+		st.S.Sessions = map[string]*Session{}
+	}
+	if st.S.Settings.RootFolder == "" {
+		st.S.Settings.RootFolder = "GBackup"
+	}
+	return st, nil
+}
+
+// Save must be called with mu held.
+func (st *Store) Save() {
+	if len(st.S.Runs) > maxRuns {
+		drop := st.S.Runs[:len(st.S.Runs)-maxRuns]
+		for _, r := range drop {
+			os.Remove(st.logPath(r.ID))
+		}
+		st.S.Runs = append([]*Run(nil), st.S.Runs[len(st.S.Runs)-maxRuns:]...)
+	}
+	now := time.Now()
+	for k, s := range st.S.Sessions {
+		if now.After(s.Expires) {
+			delete(st.S.Sessions, k)
+		}
+	}
+	b, _ := json.MarshalIndent(&st.S, "", "  ")
+	tmp := st.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		os.Rename(tmp, st.path)
+	}
+}
+
+func (st *Store) logPath(runID string) string {
+	return filepath.Join(st.dir, "logs", runID+".log")
+}
+
+func (st *Store) AppendLog(runID string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	f, err := os.OpenFile(st.logPath(runID), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Size() > 2<<20 {
+		return // cap logs at ~2MB
+	}
+	for _, l := range lines {
+		f.WriteString(l + "\n")
+	}
+}
+
+func (st *Store) ReadLog(runID string) string {
+	b, _ := os.ReadFile(st.logPath(runID))
+	return string(b)
+}
+
+func (st *Store) Agent(id string) *Agent {
+	for _, a := range st.S.Agents {
+		if a.ID == id {
+			return a
+		}
+	}
+	return nil
+}
+
+func (st *Store) AgentByToken(tok string) *Agent {
+	for _, a := range st.S.Agents {
+		if a.Token == tok {
+			return a
+		}
+	}
+	return nil
+}
+
+func (st *Store) Job(id string) *Job {
+	for _, j := range st.S.Jobs {
+		if j.ID == id {
+			return j
+		}
+	}
+	return nil
+}
+
+func (st *Store) Run(id string) *Run {
+	for i := len(st.S.Runs) - 1; i >= 0; i-- {
+		if st.S.Runs[i].ID == id {
+			return st.S.Runs[i]
+		}
+	}
+	return nil
+}
+
+func (st *Store) RunsNewestFirst() []*Run {
+	out := append([]*Run(nil), st.S.Runs...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	return out
+}
+
+func newID(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}

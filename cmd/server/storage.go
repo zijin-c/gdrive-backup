@@ -1,0 +1,413 @@
+package main
+
+// Cloud-drive features: quota/usage overview and a file browser over the backup root.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"path"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"gbackup/internal/proto"
+)
+
+type usageGroup struct {
+	Key    string    `json:"key"`  // folder name
+	Name   string    `json:"name"` // display name (agent / job)
+	ID     string    `json:"id"`   // agent or job id when known
+	Bytes  int64     `json:"bytes"`
+	Files  int       `json:"files"`
+	Latest time.Time `json:"latest"`
+}
+
+type storageInfo struct {
+	Configured bool         `json:"configured"`
+	Error      string       `json:"error,omitempty"`
+	Total      int64        `json:"total"` // 0 = unknown (e.g. pooled Workspace storage)
+	Used       int64        `json:"used"`  // whole drive (or shared drive) usage
+	Free       int64        `json:"free"`
+	Trashed    int64        `json:"trashed"`
+	Backup     int64        `json:"backup"` // bytes under the GBackup root
+	Files      int          `json:"files"`
+	Snapshots  int          `json:"snapshots"`
+	Encrypted  int64        `json:"encrypted"`
+	Agents     []usageGroup `json:"agents"`
+	Jobs       []usageGroup `json:"jobs"`
+	Largest    []driveEntry `json:"largest"`
+	Recent     []driveEntry `json:"recent"`
+	Scope      string       `json:"scope"` // shared_drive | user | local
+	DriveName  string       `json:"drive_name"`
+	Root       string       `json:"root"`
+	Updated    time.Time    `json:"updated"`
+}
+
+type driveEntry struct {
+	Name    string    `json:"name"`
+	Path    string    `json:"path"`
+	Dir     bool      `json:"dir"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mtime"`
+	Kind    string    `json:"kind"`            // folder | archive | checksum | file
+	Label   string    `json:"label,omitempty"` // friendly name for agent/job folders
+	AgentID string    `json:"agent_id,omitempty"`
+	JobID   string    `json:"job_id,omitempty"`
+	Enc     bool      `json:"encrypted,omitempty"`
+}
+
+var (
+	storageMu    sync.Mutex
+	storageCache *storageInfo
+)
+
+func kindOf(name string, dir bool) string {
+	switch {
+	case dir:
+		return "folder"
+	case strings.HasSuffix(name, ".sha256"):
+		return "checksum"
+	case strings.Contains(name, ".tar"):
+		return "archive"
+	}
+	return "file"
+}
+
+// labels maps folder paths (relative to root) to agents/jobs so the browser can show friendly names.
+func (s *Server) folderLabels() (agents map[string][2]string, jobs map[string][2]string) {
+	s.st.mu.Lock()
+	defer s.st.mu.Unlock()
+	agents, jobs = map[string][2]string{}, map[string][2]string{}
+	for _, j := range s.st.S.Jobs {
+		jobs[j.Folder] = [2]string{j.Name, j.ID}
+		top := strings.SplitN(j.Folder, "/", 2)[0]
+		if a := s.st.Agent(j.AgentID); a != nil {
+			agents[top] = [2]string{a.Name, a.ID}
+		}
+	}
+	for _, a := range s.st.S.Agents {
+		if _, ok := agents[proto.Slug(a.Name)]; !ok {
+			agents[proto.Slug(a.Name)] = [2]string{a.Name, a.ID}
+		}
+	}
+	return
+}
+
+func (s *Server) decorate(e *driveEntry, agents, jobs map[string][2]string) {
+	e.Kind = kindOf(e.Name, e.Dir)
+	e.Enc = strings.HasSuffix(e.Name, ".enc")
+	if !e.Dir {
+		if j, ok := jobs[path.Dir(e.Path)]; ok {
+			e.JobID = j[1]
+		}
+		return
+	}
+	if j, ok := jobs[e.Path]; ok {
+		e.Label, e.JobID = j[0], j[1]
+	} else if a, ok := agents[e.Path]; ok {
+		e.Label, e.AgentID = a[0], a[1]
+	}
+}
+
+func (s *Server) computeStorage(ctx context.Context) *storageInfo {
+	info := &storageInfo{Updated: time.Now(), Agents: []usageGroup{}, Jobs: []usageGroup{}, Largest: []driveEntry{}, Recent: []driveEntry{}}
+	dc, err := s.driveConf()
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	info.Configured = true
+	s.st.mu.Lock()
+	cfg := s.st.S.Settings
+	s.st.mu.Unlock()
+	info.Root = cfg.RootFolder
+	switch {
+	case env("GB_DEV_REMOTE", "") != "":
+		info.Scope = "local"
+	case cfg.SharedDriveID != "":
+		info.Scope, info.DriveName = "shared_drive", cfg.SharedDrive
+	default:
+		info.Scope, info.DriveName = "user", cfg.Impersonate
+	}
+
+	if out, err := rcloneRun(ctx, dc, "about", "--json", dc.Remote); err == nil {
+		var ab struct {
+			Total, Used, Free, Trashed *int64
+		}
+		json.Unmarshal(out, &ab)
+		if ab.Total != nil {
+			info.Total = *ab.Total
+		}
+		if ab.Used != nil {
+			info.Used = *ab.Used
+		}
+		if ab.Free != nil {
+			info.Free = *ab.Free
+		}
+		if ab.Trashed != nil {
+			info.Trashed = *ab.Trashed
+		}
+	}
+
+	out, err := rcloneRun(ctx, dc, "lsjson", "-R", "--files-only", dc.Remote)
+	if err != nil {
+		if !strings.Contains(err.Error(), "directory not found") {
+			info.Error = err.Error()
+		}
+		return info
+	}
+	var items []struct {
+		Path    string
+		Name    string
+		Size    int64
+		ModTime time.Time
+	}
+	if err := json.Unmarshal(out, &items); err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	agentLbl, jobLbl := s.folderLabels()
+	ag, jb := map[string]*usageGroup{}, map[string]*usageGroup{}
+	var files []driveEntry
+	for _, it := range items {
+		if strings.HasPrefix(it.Name, ".gbackup-probe") {
+			continue
+		}
+		info.Backup += it.Size
+		info.Files++
+		e := driveEntry{Name: it.Name, Path: it.Path, Size: it.Size, ModTime: it.ModTime}
+		s.decorate(&e, agentLbl, jobLbl)
+		if e.Kind == "archive" {
+			info.Snapshots++
+			files = append(files, e)
+		}
+		if e.Enc {
+			info.Encrypted += it.Size
+		}
+		parts := strings.Split(it.Path, "/")
+		if len(parts) >= 2 {
+			top := parts[0]
+			g := ag[top]
+			if g == nil {
+				g = &usageGroup{Key: top, Name: top}
+				if l, ok := agentLbl[top]; ok {
+					g.Name, g.ID = l[0], l[1]
+				}
+				ag[top] = g
+			}
+			g.Bytes += it.Size
+			g.Files++
+			if it.ModTime.After(g.Latest) {
+				g.Latest = it.ModTime
+			}
+		}
+		if len(parts) >= 3 {
+			jk := parts[0] + "/" + parts[1]
+			g := jb[jk]
+			if g == nil {
+				g = &usageGroup{Key: jk, Name: parts[1]}
+				if l, ok := jobLbl[jk]; ok {
+					g.Name, g.ID = l[0], l[1]
+				}
+				jb[jk] = g
+			}
+			g.Bytes += it.Size
+			g.Files++
+			if it.ModTime.After(g.Latest) {
+				g.Latest = it.ModTime
+			}
+		}
+	}
+	for _, g := range ag {
+		info.Agents = append(info.Agents, *g)
+	}
+	for _, g := range jb {
+		info.Jobs = append(info.Jobs, *g)
+	}
+	sort.Slice(info.Agents, func(i, j int) bool { return info.Agents[i].Bytes > info.Agents[j].Bytes })
+	sort.Slice(info.Jobs, func(i, j int) bool { return info.Jobs[i].Bytes > info.Jobs[j].Bytes })
+	sort.Slice(files, func(i, j int) bool { return files[i].Size > files[j].Size })
+	info.Largest = append(info.Largest, files[:min(6, len(files))]...)
+	sort.Slice(files, func(i, j int) bool { return files[i].ModTime.After(files[j].ModTime) })
+	info.Recent = append(info.Recent, files[:min(8, len(files))]...)
+	if info.Used == 0 {
+		info.Used = info.Backup
+	}
+	return info
+}
+
+func (s *Server) handleStorage(w http.ResponseWriter, r *http.Request) {
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	if storageCache != nil && r.URL.Query().Get("refresh") == "" && time.Since(storageCache.Updated) < 2*time.Minute {
+		writeJSON(w, 200, storageCache)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	storageCache = s.computeStorage(ctx)
+	writeJSON(w, 200, storageCache)
+}
+
+func invalidateStorage() {
+	storageMu.Lock()
+	storageCache = nil
+	storageMu.Unlock()
+}
+
+// cleanDrivePath keeps browsing inside the backup root.
+func cleanDrivePath(p string) (string, error) {
+	p = strings.Trim(path.Clean("/"+strings.ReplaceAll(p, "\\", "/")), "/")
+	if p == "." {
+		p = ""
+	}
+	if strings.Contains(p, "..") {
+		return "", errors.New("非法路径")
+	}
+	return p, nil
+}
+
+func (s *Server) handleDriveList(w http.ResponseWriter, r *http.Request) {
+	p, err := cleanDrivePath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	out, err := rcloneRun(ctx, dc, "lsjson", proto.JoinRemote(dc.Remote, p))
+	entries := []driveEntry{}
+	if err != nil {
+		if !strings.Contains(err.Error(), "directory not found") {
+			writeErr(w, 502, err.Error())
+			return
+		}
+	} else {
+		var items []struct {
+			Name    string
+			Size    int64
+			ModTime time.Time
+			IsDir   bool
+		}
+		json.Unmarshal(out, &items)
+		agentLbl, jobLbl := s.folderLabels()
+		for _, it := range items {
+			if strings.HasPrefix(it.Name, ".gbackup-probe") {
+				continue
+			}
+			e := driveEntry{Name: it.Name, Path: path.Join(p, it.Name), Dir: it.IsDir, Size: it.Size, ModTime: it.ModTime}
+			if it.IsDir {
+				e.Size = -1
+			}
+			s.decorate(&e, agentLbl, jobLbl)
+			entries = append(entries, e)
+		}
+	}
+	// folder sizes come from the cached usage scan when available
+	storageMu.Lock()
+	if storageCache != nil {
+		sizes := map[string]int64{}
+		for _, g := range storageCache.Agents {
+			sizes[g.Key] = g.Bytes
+		}
+		for _, g := range storageCache.Jobs {
+			sizes[g.Key] = g.Bytes
+		}
+		for i := range entries {
+			if entries[i].Dir {
+				if v, ok := sizes[entries[i].Path]; ok {
+					entries[i].Size = v
+				}
+			}
+		}
+	}
+	storageMu.Unlock()
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		if entries[i].Dir {
+			return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		}
+		return entries[i].Name > entries[j].Name // newest snapshot first
+	})
+	// friendly names for each breadcrumb segment
+	crumbs := map[string]string{}
+	if p != "" {
+		agentLbl, jobLbl := s.folderLabels()
+		parts := strings.Split(p, "/")
+		for i := range parts {
+			sub := strings.Join(parts[:i+1], "/")
+			if l, ok := jobLbl[sub]; ok {
+				crumbs[sub] = l[0]
+			} else if l, ok := agentLbl[sub]; ok {
+				crumbs[sub] = l[0]
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"path": p, "entries": entries, "crumbs": crumbs})
+}
+
+func (s *Server) handleDriveDownload(w http.ResponseWriter, r *http.Request) {
+	p, err := cleanDrivePath(r.URL.Query().Get("path"))
+	if err != nil || p == "" {
+		writeErr(w, 400, "非法路径")
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	name := path.Base(p)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+	cmd := rcloneCmd(r.Context(), dc, "cat", proto.JoinRemote(dc.Remote, p))
+	cmd.Stdout = w
+	if err := cmd.Run(); err != nil {
+		http.Error(w, err.Error(), 502)
+	}
+}
+
+func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	p, err := cleanDrivePath(req.Path)
+	if err != nil || p == "" {
+		writeErr(w, 400, "非法路径")
+		return
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	target := proto.JoinRemote(dc.Remote, p)
+	// folder → purge; file → deletefile (+ its checksum)
+	if _, err := rcloneRun(ctx, dc, "deletefile", target); err != nil {
+		if _, err2 := rcloneRun(ctx, dc, "purge", target); err2 != nil {
+			writeErr(w, 502, err.Error())
+			return
+		}
+	} else if !strings.HasSuffix(p, ".sha256") {
+		rcloneRun(ctx, dc, "deletefile", target+".sha256")
+	}
+	invalidateStorage()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}

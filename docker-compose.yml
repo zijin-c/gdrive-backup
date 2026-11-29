@@ -1,0 +1,31 @@
+services:
+  gbackup:
+    build: .
+    image: gbackup:latest
+    container_name: gbackup
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # 用 Caddy 或 Cloudflare Tunnel 时，把 .env 里的 GB_PORT_BIND 改成 127.0.0.1:<端口>
+      - "${GB_PORT_BIND:-28473}:8080"
+    volumes:
+      - ./data:/data
+
+  # HTTPS 反向代理（可选）：docker compose --profile https up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - gbackup
+
+volumes:
+  caddy_data:

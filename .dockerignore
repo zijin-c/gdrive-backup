@@ -1,0 +1,6 @@
+data
+dist
+.env
+.git
+*.exe
+cmd/server/dist/gbackup-agent-*
