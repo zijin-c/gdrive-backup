@@ -885,7 +885,7 @@ func (s *Server) handleTestDrive(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	res, err := s.testDrive(ctx)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
 	writeJSON(w, 200, res)
@@ -896,7 +896,7 @@ func (s *Server) handleListDrives(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	d, err := s.listSharedDrives(ctx)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
 	writeJSON(w, 200, d)
@@ -904,7 +904,7 @@ func (s *Server) handleListDrives(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
 	if err := s.notify("🔔 GBackup 测试通知：通知通道工作正常", true); err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
