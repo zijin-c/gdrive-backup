@@ -6,7 +6,11 @@ import (
 	"strings"
 )
 
-const Version = "1.1.0"
+const Version = "1.2.0"
+
+// MinAgent is the oldest agent that supports everything this panel does. Raise it only when agents
+// have to be updated.
+const MinAgent = "1.1.0"
 
 // DriveConf tells rclone where to put data and how to authenticate.
 // Remote is an rclone path such as ":drive,team_drive=XXXX:GBackup".

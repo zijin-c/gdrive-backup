@@ -387,3 +387,84 @@ func TestInterruptedBackupSendsAlert(t *testing.T) {
 type brokenReader struct{}
 
 func (brokenReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestClusterMembership(t *testing.T) {
+	a, b := newPair(t)
+	c := newNode(t)
+	c.boot(t, t.TempDir(), "standby", testSecret, a.url, b.url)
+	call := func(h http.HandlerFunc, u string) (int, string) {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(`{"url":"`+u+`"}`))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h(w, r)
+		return w.Code, w.Body.String()
+	}
+	for _, bad := range []string{"backup.example.com", "https://x.example.com/path", "https://u:p@x", "https://x;reboot", "http://:80", a.url} {
+		if code, _ := call(a.handleAddNode, bad); code != 400 {
+			t.Errorf("%q accepted: %d", bad, code)
+		}
+	}
+	if code, _ := call(b.handleAddNode, c.url); code != 409 {
+		t.Errorf("standby changed the list: %d", code)
+	}
+	a.cluster.round()
+	a.cluster.nodes[b.url].Version = "1.1.0"
+	if code, body := call(a.handleAddNode, c.url); code != 409 || !strings.Contains(body, b.url) {
+		t.Errorf("added next to an outdated panel: %d %s", code, body)
+	}
+	a.cluster.round()
+	for range 2 { // asking again only returns the command
+		code, body := call(a.handleAddNode, c.url+"/")
+		if code != 200 || !strings.Contains(body, testSecret) || !strings.Contains(body, b.url) || len(a.st.S.Nodes) != 3 {
+			t.Fatalf("add: %d %s %v", code, body, a.st.S.Nodes)
+		}
+	}
+	b.cluster.round()
+	c.cluster.round()
+	if !c.cluster.synced || len(b.cluster.urls()) != 3 || len(c.cluster.urls()) != 3 {
+		t.Fatalf("lists: b=%v c=%v", b.cluster.urls(), c.cluster.urls())
+	}
+	b.boot(t, b.dataDir, "standby", testSecret, a.url) // GB_PEERS still only names a
+	if len(b.cluster.urls()) != 3 {
+		t.Fatal("list lost on restart")
+	}
+
+	// both a and b die: c takes over
+	a.down.Store(true)
+	b.down.Store(true)
+	c.leaderLostFor(time.Hour)
+	post(t, c.url+"/api/agent/node", "tok1", `{"sees_active":false}`)
+	c.cluster.round()
+	if !c.active() {
+		t.Fatalf("c did not take over: %q", c.cluster.waiting)
+	}
+	a.down.Store(false)
+	b.down.Store(false)
+	a.cluster.round()
+	b.cluster.round()
+	c.cluster.round()
+	if a.active() || b.active() || !c.active() || b.cluster.leader != c.url {
+		t.Fatal("others should follow c")
+	}
+
+	// a removed panel never takes over, not even by hand
+	if code, _ := call(c.handleRemoveNode, c.url); code != 400 {
+		t.Errorf("removed the active panel: %d", code)
+	}
+	if code, body := call(c.handleRemoveNode, b.url); code != 200 || len(c.cluster.urls()) != 2 {
+		t.Fatalf("remove: %d %s", code, body)
+	}
+	a.cluster.round()
+	b.cluster.round()
+	if len(a.cluster.urls()) != 2 || b.cluster.member {
+		t.Fatalf("after removal: a=%v b member=%v", a.cluster.urls(), b.cluster.member)
+	}
+	c.down.Store(true)
+	b.leaderLostFor(time.Hour)
+	post(t, b.url+"/api/agent/node", "tok1", `{"sees_active":false}`)
+	b.cluster.round()
+	a.down.Store(true)
+	if code, _ := post(t, b.url+"/api/cluster/promote", "", `{"password":"panel-password"}`); code != 409 || b.active() {
+		t.Fatalf("removed panel took over (%d)", code)
+	}
+}

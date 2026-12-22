@@ -212,6 +212,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// cluster
 	mux.HandleFunc("GET /api/cluster/status", s.auth(s.handleClusterStatus))
 	mux.HandleFunc("POST /api/cluster/handover", s.auth(s.handleClusterHandover))
+	mux.HandleFunc("POST /api/cluster/nodes", s.auth(s.handleAddNode))
+	mux.HandleFunc("POST /api/cluster/nodes/remove", s.auth(s.handleRemoveNode))
 	mux.HandleFunc("POST /api/cluster/promote", s.handlePromote)
 	mux.HandleFunc("GET /api/cluster/ping", s.peer(s.handleClusterPing))
 	mux.HandleFunc("GET /api/cluster/state", s.peer(s.handleClusterState))
@@ -396,7 +398,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"version": proto.Version})
+	writeJSON(w, 200, map[string]any{"version": proto.Version, "min_agent": proto.MinAgent})
 }
 
 // ---------- agent bootstrap ----------

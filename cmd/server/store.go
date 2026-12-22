@@ -129,6 +129,10 @@ type State struct {
 	Shares   []*Share            `json:"shares,omitempty"`
 	Trash    []*TrashItem        `json:"trash,omitempty"`
 	Sessions map[string]*Session `json:"sessions"`
+
+	// Nodes lists every panel of the cluster once panels were added or removed in the UI. It then
+	// replaces GB_PEERS on all of them.
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 const maxRuns = 3000

@@ -1195,7 +1195,7 @@ async function pageAgents(el) {
     if (silent && sig === lastSig) return;
     lastSig = sig;
     el.innerHTML = `<div class="page${silent ? ' no-anim' : ''}">
-      <div class="ph"><div><h1>服务器</h1><div class="sub">${agents.length ? `${agents.filter(a => a.online).length} 台在线，共 ${agents.length} 台 · ` : ''}Agent 主动连接面板，无需开放端口</div>${agents.some(a => a.version && a.version !== S.me.version) ? `<div class="small" style="color:var(--orange);margin-top:6px">${agents.filter(a => a.version && a.version !== S.me.version).map(a => esc(a.name)).join('、')} 的 Agent 不是最新版本，请在这些服务器上重新运行安装命令</div>` : ''}</div>
+      <div class="ph"><div><h1>服务器</h1><div class="sub">${agents.length ? `${agents.filter(a => a.online).length} 台在线，共 ${agents.length} 台 · ` : ''}Agent 主动连接面板，无需开放端口</div>${agents.some(a => oldAgent(a)) ? `<div class="small" style="color:var(--orange);margin-top:6px">${agents.filter(a => oldAgent(a)).map(a => esc(a.name)).join('、')} 的 Agent 不是最新版本，请在这些服务器上重新运行安装命令</div>` : ''}</div>
         <div class="acts"><button class="btn pri" onclick="GB.addAgent()">${icon('plus', 15, '', 2.2)}添加服务器</button></div></div>
       ${agents.length ? `<div class="list">${agents.map(a => `<div class="li go ind" onclick="GB.go('#/agents/${a.id}')" style="min-height:66px">${avatar(a.name)}
           <div class="grow"><div class="t ell">${esc(a.name)}</div><div class="s ell">${esc(a.hostname || '尚未连接')}${a.os ? ' · ' + esc(shortOS(a.os)) : ''}</div></div>
@@ -1995,41 +1995,83 @@ async function pageSettings(el) {
     try { await busy(e.currentTarget, () => api('POST', '/api/settings/password', { old: $('#pw0').value, new: a })); toast('密码已修改，其他设备需要重新登录'); ['#pw0', '#pw1', '#pw2'].forEach(q => $(q).value = ''); } catch (err) { toast(err.message, 'error'); }
   };
 }
+// agents only have to be updated when the panel needs something they can't do yet
+const verNum = (v) => v.split('.').reduce((n, x) => n * 1000 + (+x || 0), 0);
+const oldAgent = (a) => a.version && verNum(a.version) < verNum(S.me.min_agent);
+const nodeOK = (u) => /^https?:\/\/[\w.\-\[\]:]+$/.test(u);
+const cleanURL = (u) => u.trim().replace(/\/+$/, '');
+function deployCmd(role, me, peers, secret) {
+  let port = '';
+  // behind HTTPS the tunnel or proxy on the same machine needs a known port, and nobody else does
+  if (role === 'standby') { const u = new URL(me); port = u.protocol === 'http:' ? ` --port ${u.port || 80}` : ' --port 28473 --bind 127.0.0.1'; }
+  return `curl -fsSL https://raw.githubusercontent.com/zijin-c/gdrive-backup/main/deploy.sh | $(command -v sudo) bash -s -- --role ${role} --node-url ${me} --peers ${peers.join(',')} --cluster-secret '${secret}'${port}`;
+}
+const codeBlock = (t, c, i) => `<div class="field"><label>${t}</label><div class="code">${esc(c)}<button class="iconbtn cp" data-cp="${i}" title="复制">${icon('copy', 15)}</button></div></div>`;
+const portHelp = (u) => u.startsWith('https:') ? '<div class="help">在这台 VPS 上把域名（Cloudflare Tunnel 或反向代理）指向 <code>http://localhost:28473</code>。</div>' : '';
+const secretNote = (more = '') => `<div class="note warn">${ficon('alert', 16)}<div>命令里的集群密钥能读取面板的全部数据，请不要公开。${more}</div></div>`;
+
 async function drawCluster() {
   const box = $('#ha'); if (!box) return;
   let c;
-  try { c = await GET('/api/cluster/status'); } catch (e) { box.innerHTML = `<div class="note err">${ficon('alert', 16)}<div>${esc(e.message)}</div></div>`; return; }
+  try { c = await GET('/api/cluster/status'); }
+  catch (e) { const l = $('#ha-l') || box; l.innerHTML = `<div class="note err">${ficon('alert', 16)}<div>${esc(e.message)}</div></div>`; return; }
   if (!box.isConnected) return;
   if (!c.enabled) return drawClusterSetup(box);
+  if (!$('#ha-l')) { // only the list is refreshed, so that typing in the form is not interrupted
+    box.innerHTML = `<div class="small muted">主面板失联约 1 分钟后，备用面板自动接管，各服务器的 Agent 会自动改连。打开任何一台的地址都能使用。</div>
+      <div class="list" id="ha-l" style="box-shadow:0 0 0 .5px var(--sep-2)"></div>
+      <div class="field"><label>添加备用面板</label>
+        <div class="igrp"><input class="inp mono" id="ha-n" placeholder="https://backup3.example.com 或 http://IP:28473"><button class="btn" id="ha-add">添加</button></div>
+        <div class="help">填新 VPS 自己的地址，其他面板和所有服务器都要能访问到。如果用 http，请只在内网或 WireGuard / Tailscale 里使用。</div></div>
+      <div id="ha-o"></div>`;
+    $('#ha-add').onclick = (e) => addNode($('#ha-n').value, e.currentTarget);
+    $('#ha-n').onkeydown = (e) => { if (e.key === 'Enter') $('#ha-add').click(); };
+  }
   const ver = c.nodes.find(n => n.self).version;
-  const state = (n) => n.active ? '<span class="pill green">主面板</span>' : n.online ? '<span class="pill blue">备用</span>' : '<span class="pill red">离线</span>';
-  const sub = (n) => !n.online ? esc(n.error) : n.active ? '负责调度和所有操作' : (n.synced < 0 ? '还没有同步过' : n.synced < 15 ? '数据已同步' : `上次同步在 ${n.synced} 秒前`) + (n.version !== ver ? ` · 版本 ${esc(n.version)} 与主面板不同，请更新` : '');
-  box.innerHTML = `<div class="small muted">主面板失联约 1 分钟后，备用面板自动接管，各服务器的 Agent 会自动改连。打开任何一台的地址都能使用。</div>
-    <div class="list" style="box-shadow:0 0 0 .5px var(--sep-2)">${c.nodes.map(n => `<div class="li"><span class="dot ${n.online ? 'on' : 'off'}"></span><div class="grow" style="min-width:0"><div class="t ell mono" style="font-size:var(--fs-sm)">${esc(n.url)}</div><div class="s">${sub(n)}</div></div><div class="end">${state(n)}${!n.active && n.online && n.synced >= 0 ? `<button class="btn sm" data-ho="${esc(n.url)}">设为主面板</button>` : ''}</div></div>`).join('')}</div>
-    <div class="row"><button class="btn" id="ha-r">${icon('refresh', 14)}刷新</button></div>`;
-  $('#ha-r').onclick = (e) => busy(e.currentTarget, drawCluster);
-  $$('[data-ho]', box).forEach(b => b.onclick = async () => {
+  const fresh = (n) => !n.online && !n.version; // never answered since it was added
+  const state = (n) => n.active ? '<span class="pill green">主面板</span>' : n.online ? '<span class="pill blue">备用</span>' : fresh(n) ? '<span class="pill">等待安装</span>' : '<span class="pill red">离线</span>';
+  const sub = (n) => fresh(n) ? '还没有连上：' + esc(n.error) : !n.online ? esc(n.error) : n.active ? '负责调度和所有操作' : (n.synced < 0 ? '还没有同步过' : n.synced < 15 ? '数据已同步' : `上次同步在 ${n.synced} 秒前`) + (n.version !== ver ? ` · 版本 ${esc(n.version)} 与主面板不同，请更新` : '');
+  const acts = (n) => n.active ? '' : `<div class="acts ha-acts">${n.online && n.synced >= 0 ? `<button class="btn sm" data-ho="${esc(n.url)}">设为主面板</button>` : ''}${!n.online ? `<button class="btn sm" data-cmd="${esc(n.url)}">安装命令</button>` : ''}<button class="btn sm" data-rm="${esc(n.url)}">移除</button></div>`;
+  const html = c.nodes.map(n => `<div class="li ha-li"><span class="dot ${n.online ? 'on' : 'off'}"></span><div class="grow" style="min-width:0"><div class="t ell mono" style="font-size:var(--fs-sm)">${esc(n.url)}</div><div class="s">${sub(n)}</div></div><div class="end">${state(n)}</div>${acts(n)}</div>`).join('');
+  const l = $('#ha-l');
+  if (l.dataset.html === html || l.querySelector('button:disabled')) return; // nothing new, or a click is being handled
+  l.dataset.html = html; l.innerHTML = html;
+  $$('[data-ho]', l).forEach(b => b.onclick = async () => {
     if (!await confirmDlg({ title: '切换主面板？', body: `<span class="mono">${esc(b.dataset.ho)}</span> 会成为主面板，当前主面板转为备用。正在运行的备份不受影响。`, ok: '切换' })) return;
     try { await busy(b, () => api('POST', '/api/cluster/handover', { url: b.dataset.ho })); toast('已切换'); setTimeout(drawCluster, 4000); }
     catch (e) { toast(e.message, 'error'); }
   });
+  $$('[data-cmd]', l).forEach(b => b.onclick = () => addNode(b.dataset.cmd, b));
+  $$('[data-rm]', l).forEach(b => b.onclick = async () => {
+    if (!await confirmDlg({ title: '移除这台备用面板？', body: `<span class="mono">${esc(b.dataset.rm)}</span> 不再接管，也不再接收 Agent 的连接。那台 VPS 上的面板不会自动停止，它仍保存着数据副本和集群密钥，请到那台机器上停掉并清理。`, ok: '移除', danger: true })) return;
+    try { await busy(b, () => api('POST', '/api/cluster/nodes/remove', { url: b.dataset.rm })); toast('已移除'); $('#ha-o').innerHTML = ''; drawCluster(); }
+    catch (e) { toast(e.message, 'error'); }
+  });
+}
+async function addNode(url, btn) {
+  url = cleanURL(url);
+  if (!nodeOK(url)) return toast('请填写完整地址，例如 https://backup3.example.com，后面不要带路径', 'error');
+  let r;
+  try { r = await busy(btn, () => api('POST', '/api/cluster/nodes', { url })); } catch (e) { return toast(e.message, 'error'); }
+  const out = $('#ha-o'); if (!out) return;
+  const cmd = deployCmd('standby', r.url, r.peers, r.secret);
+  out.innerHTML = `<div class="stack">${codeBlock(`在 ${esc(r.url)} 这台 VPS 上运行`, cmd, 0)}${portHelp(r.url)}${secretNote('其他面板不用改，新面板装好后会在上面显示「数据已同步」。')}</div>`;
+  $('[data-cp]', out).onclick = () => copyText(cmd);
+  $('#ha-n').value = '';
+  drawCluster();
 }
 function drawClusterSetup(box) {
   const secret = [...crypto.getRandomValues(new Uint8Array(24))].map(x => x.toString(16).padStart(2, '0')).join('');
-  box.innerHTML = `<div class="small muted">在另一台 VPS 上再装一个面板作备用。它会持续同步这里的数据，这台出故障时自动接管。</div>
+  box.innerHTML = `<div class="small muted">在另一台 VPS 上再装一个面板作备用。它会持续同步这里的数据，这台出故障时自动接管。启用后可以继续添加更多备用。</div>
     <div class="f2"><div class="field"><label>这台面板的地址</label><input class="inp mono" id="ha-a" value="${esc(location.origin)}"></div>
       <div class="field"><label>备用面板的地址</label><input class="inp mono" id="ha-b" placeholder="https://backup2.example.com 或 http://IP:28473"></div></div>
     <div class="help">填两台 VPS 各自的地址，互相之间和所有服务器都要能访问到。如果用 http，请只在内网或 WireGuard / Tailscale 里使用。</div>
     <div id="ha-o"></div>`;
   const draw = () => {
-    const [a, b] = ['#ha-a', '#ha-b'].map(q => $(q).value.trim().replace(/\/+$/, ''));
-    const ok = (u) => /^https?:\/\/[\w.\-\[\]:]+$/.test(u);
-    if (!ok(a) || !ok(b) || a === b) { $('#ha-o').innerHTML = ''; return; }
-    const cmd = (role, me, peer) => { const port = new URL(me).protocol === 'http:' && role === 'standby' ? ` --port ${new URL(me).port || 80}` : ''; return `curl -fsSL https://raw.githubusercontent.com/zijin-c/gdrive-backup/main/deploy.sh | sudo bash -s -- --role ${role} --node-url ${me} --peers ${peer} --cluster-secret ${secret}${port}`; };
-    const block = (t, c, i) => `<div class="field"><label>${t}</label><div class="code">${esc(c)}<button class="iconbtn cp" data-cp="${i}" title="复制">${icon('copy', 15)}</button></div></div>`;
-    const cmds = [cmd('primary', a, b), cmd('standby', b, a)];
-    $('#ha-o').innerHTML = `<div class="stack">${block('1. 在这台 VPS 上运行（保留现有数据，面板会重启）', cmds[0], 0)}${block('2. 在备用 VPS 上运行', cmds[1], 1)}
-      <div class="note warn">${ficon('alert', 16)}<div>命令里的集群密钥能读取面板的全部数据，请不要公开。面板不在 /opt/gbackup 时，在第一条命令后加 <code>--dir 目录</code>。</div></div></div>`;
+    const [a, b] = ['#ha-a', '#ha-b'].map(q => cleanURL($(q).value));
+    if (!nodeOK(a) || !nodeOK(b) || a === b) { $('#ha-o').innerHTML = ''; return; }
+    const cmds = [deployCmd('primary', a, [b], secret), deployCmd('standby', b, [a], secret)];
+    $('#ha-o').innerHTML = `<div class="stack"><div class="small">先把两条命令都复制保存好再运行：第一条会重启面板，之后这一页会变。</div>${codeBlock('1. 在这台 VPS 上运行（保留现有数据，面板会重启）', cmds[0], 0)}${codeBlock('2. 在备用 VPS 上运行', cmds[1], 1)}${portHelp(b)}${secretNote('面板不在 /opt/gbackup 时，在第一条命令后加 <code>--dir 目录</code>。')}</div>`;
     $$('[data-cp]', box).forEach(x => x.onclick = () => copyText(cmds[+x.dataset.cp]));
   };
   $('#ha-a').oninput = $('#ha-b').oninput = draw;

@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,8 +50,8 @@ const (
 
 type cluster struct {
 	s      *Server
-	url    string   // address of this panel, as the others reach it
-	peers  []string // addresses of the other panels
+	url    string // address of this panel, as the others reach it
+	secret string
 	key    []byte
 	boot   string // distinguishes revisions of different processes
 	client *http.Client
@@ -63,7 +64,9 @@ type cluster struct {
 
 	op sync.Mutex // serializes rounds, takeovers and handovers; taken before mu
 
-	mu         sync.Mutex
+	mu         sync.Mutex // may be held when taking Store.mu, never the other way round
+	peers      []string   // addresses of the other panels
+	member     bool       // this panel is on the cluster's list
 	active     bool
 	term       int64
 	synced     bool // holds a complete copy of the cluster's state
@@ -131,7 +134,7 @@ func newCluster(s *Server) (*cluster, error) {
 	}
 	key := sha256.Sum256([]byte("gbackup-cluster\x00" + secret))
 	c := &cluster{
-		s: s, url: self, peers: peers, key: key[:], boot: newID(4),
+		s: s, url: self, peers: peers, member: true, secret: secret, key: key[:], boot: newID(4),
 		client:   &http.Client{Timeout: 60 * time.Second},
 		interval: 3 * time.Second, failAfter: 45 * time.Second, stagger: 20 * time.Second, voteTTL: 35 * time.Second,
 		nodes: map[string]*nodeView{}, votes: map[string]agentVote{}, logsDone: map[string]bool{},
@@ -158,7 +161,51 @@ func newCluster(s *Server) (*cluster, error) {
 		return nil, err
 	}
 	c.active, c.term, c.synced = f.Active, f.Term, f.Synced
+	if c.active { // the address of this panel may have been changed in GB_NODE_URL
+		s.st.mu.Lock()
+		if n := s.st.S.Nodes; len(n) > 0 && !slices.Contains(n, self) {
+			s.st.S.Nodes = append(n, self)
+			s.st.Save()
+		}
+		s.st.mu.Unlock()
+	}
+	c.applyNodes()
 	return c, nil
+}
+
+// applyNodes takes over the list of panels from the shared state, if there is one.
+func (c *cluster) applyNodes() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.s.st.mu.Lock()
+	nodes := slices.Clone(c.s.st.S.Nodes)
+	c.s.st.mu.Unlock()
+	if len(nodes) == 0 {
+		return
+	}
+	c.member = slices.Contains(nodes, c.url)
+	c.peers = slices.DeleteFunc(nodes, func(u string) bool { return u == c.url })
+	for u := range c.nodes {
+		if !slices.Contains(c.peers, u) {
+			delete(c.nodes, u)
+		}
+	}
+}
+
+// setNodes changes the list of panels. Only the active panel may; the others get it with the state.
+func (c *cluster) setNodes(change func([]string) []string) error {
+	c.op.Lock()
+	defer c.op.Unlock()
+	if !c.s.active() {
+		return errors.New("主面板刚刚发生切换，请重试")
+	}
+	nodes := change(c.urls())
+	c.s.st.mu.Lock()
+	c.s.st.S.Nodes = nodes
+	c.s.st.Save()
+	c.s.st.mu.Unlock()
+	c.applyNodes()
+	return nil
 }
 
 func (c *cluster) file() string { return filepath.Join(c.s.dataDir, "cluster.json") }
@@ -190,6 +237,8 @@ func (c *cluster) urls() []string {
 	if c == nil {
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return append([]string{c.url}, c.peers...)
 }
 
@@ -344,8 +393,11 @@ func (c *cluster) pingAll() *nodePing {
 		ping nodePing
 		err  error
 	}
-	ch := make(chan result, len(c.peers))
-	for _, p := range c.peers {
+	c.mu.Lock()
+	peers := slices.Clone(c.peers)
+	c.mu.Unlock()
+	ch := make(chan result, len(peers))
+	for _, p := range peers {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
@@ -357,7 +409,7 @@ func (c *cluster) pingAll() *nodePing {
 	}
 	var best *nodePing
 	now := time.Now()
-	for range c.peers {
+	for range peers {
 		r := <-ch
 		c.mu.Lock()
 		n := c.nodes[r.peer]
@@ -383,12 +435,21 @@ func (c *cluster) pingAll() *nodePing {
 func (c *cluster) alertPeers() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	online := 0
+	for _, n := range c.nodes {
+		if n.err == "" {
+			online++
+		}
+	}
 	for _, n := range c.nodes {
 		if down := time.Since(n.seen) > 5*time.Minute; down != n.alerted {
 			n.alerted = down
 			msg := "🟢 备用面板已恢复：" + n.URL
 			if down {
-				msg = "🟠 备用面板离线超过 5 分钟，目前没有冗余：" + n.URL + "\n原因：" + n.err
+				msg = "🟠 备用面板离线超过 5 分钟：" + n.URL + "\n原因：" + n.err
+				if online == 0 {
+					msg += "\n目前没有可用的备用面板"
+				}
 			}
 			go c.s.notify(msg, false)
 		}
@@ -405,10 +466,15 @@ func (c *cluster) takeoverDelayLocked() time.Duration {
 	return c.failAfter + time.Duration(rank)*c.stagger
 }
 
+const errNotMember = "主面板的列表里没有这台面板，请在「设置 → 高可用」里添加它"
+
 // mayTakeOverLocked decides whether the active panel is really down.
 func (c *cluster) mayTakeOverLocked() (bool, string) {
 	if !c.synced {
 		return false, "还没有从主面板同步过数据"
+	}
+	if !c.member {
+		return false, errNotMember
 	}
 	if time.Since(c.leaderSeen) < c.takeoverDelayLocked() {
 		return false, ""
@@ -578,6 +644,7 @@ func (c *cluster) sync() error {
 		c.saveLocked()
 	}
 	c.mu.Unlock()
+	c.applyNodes()
 	return nil
 }
 
@@ -767,12 +834,92 @@ func (s *Server) handleClusterHandover(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if s.cluster == nil || !slices.Contains(s.cluster.peers, req.URL) {
+	if s.cluster == nil || req.URL == s.cluster.url || !slices.Contains(s.cluster.urls(), req.URL) {
 		writeErr(w, 400, "集群里没有这台面板")
 		return
 	}
 	if err := s.cluster.handOver(req.URL); err != nil {
 		writeErr(w, 409, "切换失败："+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+var nodeURL = regexp.MustCompile(`^https?://[\w.\-\[\]:]+$`)
+
+// handleAddNode puts a panel on the list and returns what its install command needs. Adding one
+// that is already there only returns that.
+func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	c := s.cluster
+	if c == nil {
+		writeErr(w, 400, "没有启用集群")
+		return
+	}
+	u := normURL(req.URL)
+	if p, err := url.Parse(u); err != nil || p.Hostname() == "" || !nodeURL.MatchString(u) {
+		writeErr(w, 400, "请填写完整地址，例如 https://backup3.example.com，后面不要带路径")
+		return
+	}
+	if u == c.url {
+		writeErr(w, 400, "这是当前主面板的地址")
+		return
+	}
+	// A panel that doesn't know the list yet would lose it when it takes over.
+	c.mu.Lock()
+	old := ""
+	for _, n := range c.nodes {
+		if n.Version != "" && n.Version != proto.Version {
+			old = n.URL
+		}
+	}
+	c.mu.Unlock()
+	if old != "" {
+		writeErr(w, 409, "请先把 "+old+" 更新到和主面板相同的版本，再添加新的面板")
+		return
+	}
+	err := c.setNodes(func(nodes []string) []string {
+		if !slices.Contains(nodes, u) {
+			nodes = append(nodes, u)
+		}
+		return nodes
+	})
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	peers := slices.DeleteFunc(c.urls(), func(p string) bool { return p == u })
+	writeJSON(w, 200, map[string]any{"url": u, "peers": peers, "secret": c.secret})
+}
+
+func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	c := s.cluster
+	if c == nil || !slices.Contains(c.urls(), req.URL) {
+		writeErr(w, 400, "集群里没有这台面板")
+		return
+	}
+	if req.URL == c.url {
+		writeErr(w, 400, "不能移除主面板，请先切换到另一台")
+		return
+	}
+	err := c.setNodes(func(nodes []string) []string {
+		return slices.DeleteFunc(nodes, func(p string) bool { return p == req.URL })
+	})
+	if err != nil {
+		writeErr(w, 409, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -800,7 +947,7 @@ func (s *Server) handlePromote(w http.ResponseWriter, r *http.Request) {
 	defer c.op.Unlock()
 	best := c.pingAll()
 	c.mu.Lock()
-	active, synced := c.active, c.synced
+	active, synced, member := c.active, c.synced, c.member
 	c.mu.Unlock()
 	switch {
 	case active:
@@ -809,6 +956,9 @@ func (s *Server) handlePromote(w http.ResponseWriter, r *http.Request) {
 		return
 	case !synced:
 		writeErr(w, 409, "这台面板还没有同步过数据，不能接管")
+		return
+	case !member:
+		writeErr(w, 409, errNotMember)
 		return
 	default:
 		c.promote(false)

@@ -255,7 +255,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) installCmd(r *http.Request, tok string) string {
 	u := s.publicURL(r)
-	return fmt.Sprintf("curl -fsSL %s/install.sh | sudo bash -s -- --token %s", u, tok)
+	return fmt.Sprintf("curl -fsSL %s/install.sh | $(command -v sudo) bash -s -- --token %s", u, tok)
 }
 
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
