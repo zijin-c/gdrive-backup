@@ -1,0 +1,8 @@
+# 用 GitHub 编译好的程序打包镜像，由 deploy.sh 使用；从源码编译用 Dockerfile
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata rclone
+COPY prebuilt/gbackup-server /usr/local/bin/gbackup-server
+ENV GB_DATA=/data GB_ADDR=:8080 TZ=Asia/Shanghai
+VOLUME /data
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/gbackup-server"]

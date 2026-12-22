@@ -8,7 +8,8 @@
 #   --password xxx        指定初始管理员密码（默认自动生成 16 位随机密码）
 #   --url https://...     预设面板对外地址（GB_PUBLIC_URL）
 #   --dir /opt/gbackup    安装目录（默认 /opt/gbackup）
-#   --cn                  国内 VPS 使用 goproxy.cn 加速 Go 构建
+#   --build               在本机编译，不下载 GitHub 编译好的版本
+#   --cn                  国内 VPS 本机编译时使用 goproxy.cn 加速
 # 高可用（多台面板，在「设置 → 高可用」里可以生成命令；已有的面板也可以直接加这些参数重新运行）:
 #   --role primary        primary = 现有主面板，standby = 备用面板
 #   --node-url https://a  这台面板自己的地址，其他面板和服务器要能访问
@@ -23,6 +24,7 @@ BIND=""
 PASSWORD=""
 PUBLIC_URL=""
 USE_CN=0
+LOCAL_BUILD=0
 ROLE=""
 NODE_URL=""
 PEERS=""
@@ -36,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --url)      PUBLIC_URL="$2"; shift 2 ;;
     --dir)      DIR="$2"; shift 2 ;;
     --cn)       USE_CN=1; shift ;;
+    --build)    LOCAL_BUILD=1; shift ;;
     --role)     ROLE="$2"; shift 2 ;;
     --node-url) NODE_URL="$2"; shift 2 ;;
     --peers)    PEERS="$2"; shift 2 ;;
@@ -149,11 +152,47 @@ if [[ -n "$ROLE" ]]; then
 fi
 
 # 4. 构建并启动
-c_inf "构建并启动容器（首次编译约 1~2 分钟）"
-if [[ "$USE_CN" -eq 1 ]]; then
+# 下载与当前提交对应的编译版到 prebuilt/，失败返回非 0
+fetch_prebuilt() {
+  local arch commit url code deadline
+  case "$(uname -m)" in
+    x86_64|amd64)  arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) return 1 ;;
+  esac
+  [[ -z "$(git status --porcelain --untracked-files=no)" ]] || { c_inf "代码有本地修改，不使用编译版"; return 1; }
+  commit="$(git rev-parse HEAD)"
+  url="${REPO%.git}/releases/download/build-${commit}"
+  mkdir -p prebuilt
+  # 刚推送的提交还在编译，等一会儿
+  deadline=$(( $(git log -1 --format=%ct) + 600 ))
+  while :; do
+    code="$(curl -sSL --connect-timeout 15 --max-time 60 -o prebuilt/SHA256SUMS -w '%{http_code}' "$url/SHA256SUMS" || true)"
+    [[ "$code" == 200 ]] && break
+    [[ "$code" == 404 && $(date +%s) -lt $deadline ]] || return 1
+    c_inf "GitHub 正在编译这个版本，15 秒后再试（Ctrl+C 可退出，稍后重新运行）"
+    sleep 15
+  done
+  curl -fL --progress-bar --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 2 \
+    -o "prebuilt/gbackup-server-linux-$arch" "$url/gbackup-server-linux-$arch" || return 1
+  (cd prebuilt && grep " gbackup-server-linux-$arch\$" SHA256SUMS | sha256sum -c - >/dev/null) || { c_err "下载的文件校验失败"; return 1; }
+  mv "prebuilt/gbackup-server-linux-$arch" prebuilt/gbackup-server && chmod 755 prebuilt/gbackup-server
+}
+
+if [[ "$LOCAL_BUILD" -eq 0 ]]; then
+  c_inf "下载编译好的版本"
+fi
+if [[ "$LOCAL_BUILD" -eq 0 ]] && fetch_prebuilt; then
+  c_ok "已下载，启动容器"
+  docker build -q -f Dockerfile.prebuilt -t gbackup:latest . >/dev/null
+  docker compose up -d --no-build
+  rm -f prebuilt/gbackup-server
+elif [[ "$USE_CN" -eq 1 ]]; then
+  c_inf "在本机编译并启动容器（配置低的 VPS 需要几分钟）"
   docker compose build --build-arg GOPROXY=https://goproxy.cn,direct
   docker compose up -d
 else
+  c_inf "在本机编译并启动容器（配置低的 VPS 需要几分钟）"
   docker compose up -d --build
 fi
 

@@ -1,0 +1,43 @@
+# 每次推送到 main 后编译面板，deploy.sh 按提交号下载，VPS 上不用再编译。
+name: build
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: build
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./... && go test ./...
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+        run: |
+          mkdir -p out
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -trimpath -ldflags="-s -w" -o cmd/server/dist/gbackup-agent-linux-$arch ./cmd/agent
+          done
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -trimpath -ldflags="-s -w" -o out/gbackup-server-linux-$arch ./cmd/server
+          done
+          cd out && sha256sum gbackup-server-linux-* > SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-$GITHUB_SHA"
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" out/* --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::7}" --notes "自动编译，供 deploy.sh 下载"
+          # 只保留最近 5 个编译版
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[5:][].tagName' |
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done

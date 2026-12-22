@@ -46,7 +46,15 @@
 
 ## 二、在 VPS 上部署面板
 
-### 方式 A：Docker（推荐）
+### 一键部署和更新（推荐）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zijin-c/gdrive-backup/main/deploy.sh | sudo bash
+```
+
+首次运行会自动安装 Docker、生成端口和密码；以后更新也是运行这一条，配置和数据会保留。程序由 GitHub Actions 编译好，VPS 只下载不编译；加 `--build` 可以改为在本机编译。
+
+### 方式 A：手动用 Docker
 
 ```bash
 # 1. 把整个 gdrive-backup 文件夹传到 VPS，例如 /opt/gbackup
@@ -57,7 +65,7 @@ cd /opt/gbackup
 cp .env.example .env
 nano .env            # 至少改 GB_ADMIN_PASSWORD
 
-# 3. 启动（首次会在 VPS 上编译，约 1~2 分钟）
+# 3. 启动（在 VPS 上从源码编译；不想编译就用上面的一键部署）
 docker compose up -d --build
 #    国内 VPS 拉 Go 依赖慢的话：
 #    docker compose build --build-arg GOPROXY=https://goproxy.cn,direct && docker compose up -d
@@ -134,7 +142,7 @@ systemctl daemon-reload && systemctl enable --now gbackup
 
 **想用同一个域名访问**：用 Cloudflare Tunnel，在每台 VPS 上用同一个 tunnel 令牌各运行一个 `cloudflared`，都指向本机面板。任何一台停机时 Cloudflare 会自动走另一台。
 
-**更新**：先更新备用面板，再更新主面板；主面板重启在 45 秒内完成不会触发切换。
+**更新**：重新运行 `deploy.sh`（不用带参数）。先更新备用面板，再更新主面板；主面板重启在 45 秒内完成不会触发切换。
 
 ## AI 助手
 
