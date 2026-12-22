@@ -167,7 +167,7 @@ function until(t) {
   const s = (new Date(t) - Date.now()) / 1000;
   if (s <= 30) return '即将';
   if (s < 3600) return Math.round(s / 60) + ' 分钟后';
-  if (s < 86400) { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h + ' 小时' + (m ? ' ' + m + ' 分' : '') + '后'; }
+  if (s < 86400) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h + ' 小时' + (m ? ' ' + m + ' 分' : '') + '后'; }
   return Math.round(s / 86400) + ' 天后';
 }
 const pad = (n) => String(n).padStart(2, '0');
@@ -274,6 +274,8 @@ function ctxMenu(x, y, items) {
   closeCtx();
   const m = document.createElement('div');
   m.className = 'ctx'; m.id = 'ctx';
+  const veil = document.createElement('div'); veil.className = 'ctx-veil'; veil.id = 'ctx-veil'; // phones show a bottom sheet
+  document.body.appendChild(veil);
   m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}" class="${it.danger ? 'red' : ''}">${icon(it.icon, 15)}${esc(it.label)}</button>`).join('');
   document.body.appendChild(m);
   const r = m.getBoundingClientRect();
@@ -281,7 +283,7 @@ function ctxMenu(x, y, items) {
   m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
   m.onclick = (e) => { const b = e.target.closest('[data-i]'); if (!b) return; closeCtx(); items[+b.dataset.i].run(); };
 }
-function closeCtx() { const m = $('#ctx'); m && m.remove(); }
+function closeCtx() { $('#ctx')?.remove(); $('#ctx-veil')?.remove(); }
 document.addEventListener('click', (e) => { if (!e.target.closest('#ctx')) closeCtx(); });
 window.addEventListener('blur', closeCtx);
 
@@ -321,7 +323,7 @@ async function router() {
   for (const [re, fn, nav] of routes) {
     const m = here().match(re);
     if (!m) continue;
-    $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
+    $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.nav === nav || (a.dataset.nav === 'more' && ['trash', 'runs', 'settings'].includes(nav))));
     const main = $('#main');
     const el = document.createElement('div');
     main.replaceChildren(el);
@@ -338,19 +340,20 @@ GB.go = go;
 // ================= shell =================
 function renderShell() {
   const dark = document.documentElement.dataset.theme === 'dark';
-  const nav = (k, h, ic, label, c = '') => `<a href="${h}" data-nav="${k}">${icon(ic, 20, 'off-ic')}${ficon(ic, 20, 'on-ic')}<span>${label}</span>${c}</a>`;
+  const nav = (k, h, ic, label, c = '', cls = '') => `<a href="${h}" data-nav="${k}" class="${cls}">${icon(ic, 20, 'off-ic')}${ficon(ic, 20, 'on-ic')}<span>${label}</span>${c}</a>`;
   $('#app').innerHTML = `<div class="app">
     <aside class="side">
       <div class="brand"><div class="appicon">${APPICON(24)}</div><b>GBackup</b></div>
       <nav class="nav">
         ${nav('overview', '#/', 'home', '概览')}
         ${nav('drive', '#/drive', 'cloud', '云盘')}
-        ${nav('trash', '#/trash', 'trash', '回收站', '<span class="c" id="nc-t"></span>')}
+        ${nav('trash', '#/trash', 'trash', '回收站', '<span class="c" id="nc-t"></span>', 'hide-m')}
         <div class="cap">管理</div>
         ${nav('agents', '#/agents', 'server', '服务器', '<span class="c" id="nc-a"></span>')}
         ${nav('jobs', '#/jobs', 'stack', '备份任务', '<span class="c" id="nc-j"></span>')}
-        ${nav('runs', '#/runs', 'history', '运行记录')}
-        ${nav('settings', '#/settings', 'gear', '设置')}
+        ${nav('runs', '#/runs', 'history', '运行记录', '', 'hide-m')}
+        ${nav('settings', '#/settings', 'gear', '设置', '', 'hide-m')}
+        <a href="#" class="only-m" data-nav="more" onclick="GB.moreMenu();return false">${icon('more', 20)}<span>更多</span></a>
       </nav>
       <div class="side-foot">
         <div class="quota" id="quota" onclick="GB.go('#/drive')"><div class="t">${ficon('drive', 16)}存储空间</div><div class="sbar slim"><i style="width:0"></i></div><div class="s">正在读取…</div></div>
@@ -402,6 +405,19 @@ GB.toggleTheme = () => {
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem('gb-theme', next); } catch (e) {}
   renderShell(); updateTop(S.overview); router(); if (S.aiOpen) { renderChat(); }
+};
+// the phone layout has no room for these in the tab bar
+GB.moreMenu = () => {
+  const dark = document.documentElement.dataset.theme === 'dark', trash = S.overview?.trash_count;
+  const items = [
+    ['history', '运行记录', '', () => GB.go('#/runs')],
+    ['trash', '回收站', trash ? trash + ' 项' : '', () => GB.go('#/trash')],
+    ['gear', '设置', '', () => GB.go('#/settings')],
+    [dark ? 'sun' : 'moon', dark ? '切换到浅色' : '切换到深色', '', GB.toggleTheme],
+    ['out', '退出登录', '', GB.logout],
+  ];
+  const d = sheet({ title: '更多', gray: true, body: `<div class="list more-list">${items.map(([ic, label, note], i) => `<div class="li go" data-i="${i}">${icon(ic, 20)}<div class="grow t">${label}</div><span class="small faint">${note}</span></div>`).join('')}</div><div class="xs faint" style="text-align:center;margin-top:14px">GBackup v${esc(S.me.version)}</div>` });
+  $$('[data-i]', d.el).forEach(x => x.onclick = () => { d.close(); items[+x.dataset.i][3](); });
 };
 GB.logout = async () => { await api('POST', '/api/logout').catch(() => {}); showLogin(); };
 
@@ -601,7 +617,7 @@ async function pageDrive(el, rawPath) {
       <div class="crumbs" id="dv-crumbs"></div>
       <div class="drive-tools">
         <span class="sync-pill" id="dv-sync" style="display:${DV.syncing > 0 ? 'inline-flex' : 'none'}"><span class="spin"></span>同步中…</span>
-        <div class="search hide-m" style="width:190px">${icon('search', 15)}<input class="inp" id="dv-q" placeholder="搜索当前文件夹"></div>
+        <div class="search dv-search">${icon('search', 15)}<input class="inp" id="dv-q" placeholder="搜索当前文件夹"></div>
         <div class="seg" id="dv-sort"><button data-v="name">名称</button><button data-v="date">日期</button><button data-v="size">大小</button></div>
         <div class="seg" id="dv-view"><button data-v="grid" title="图标">${icon('grid', 14)}</button><button data-v="list" title="列表">${icon('list', 14)}</button></div>
         <button class="iconbtn" id="dv-ref" title="刷新">${icon('refresh', 16)}</button>
@@ -1335,6 +1351,12 @@ GB.runJob = async (id, btn) => {
   catch (e) { toast(e.message, 'error'); }
 };
 
+GB.snapMenu = (e, id, folder, name, size) => ctxMenu(e.clientX, e.clientY, [
+  { icon: 'share', label: '分享链接', run: () => GB.shareFile(folder + '/' + name, name, size) },
+  { icon: 'download', label: '下载', run: () => { location.href = `/api/jobs/${id}/snapshots/${encodeURIComponent(name)}/download`; } },
+  '-',
+  { icon: 'trash', label: '删除', danger: true, run: () => GB.deleteSnap(id, name) },
+]);
 async function pageJob(el, id) {
   let tab = 'snaps', snaps = null, snapErr = null, data;
   const loadSnaps = async () => { snaps = null; snapErr = null; drawTab(); try { snaps = await GET(`/api/jobs/${id}/snapshots`); } catch (e) { snapErr = e.message; } drawTab(); };
@@ -1349,9 +1371,10 @@ async function pageJob(el, id) {
       else box.innerHTML = `<div class="list">${snaps.map((s, i) => `<div class="li"><div class="lead-ic">${DOC(s.name, 26)}</div>
           <div class="grow" title="${esc(s.name)}">${(() => { const p = snapParts(s.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${bytes(s.size)} · ${esc(p.ext)}${s.encrypted ? ' · 已加密' : ''}</div>` : `<div class="t ell">${esc(s.name)}</div><div class="s">${fmt(s.mtime, true)} · ${bytes(s.size)}</div>`; })()}</div>
           <div class="end">${i === 0 ? '<span class="pill green hide-m">最新</span>' : ''}<button class="btn sm" onclick="GB.restore(${jsArg(id)},${jsArg(s.name)})">${icon('restore', 13)}还原</button>
-            <button class="iconbtn sm" title="分享链接" onclick="GB.shareFile(${jsArg(j.folder + '/' + s.name)},${jsArg(s.name)},${s.size || 0})">${icon('share', 16)}</button>
-            <a class="iconbtn sm" title="下载" href="/api/jobs/${id}/snapshots/${encodeURIComponent(s.name)}/download">${icon('download', 16)}</a>
-            <button class="iconbtn sm" title="删除" onclick="GB.deleteSnap(${jsArg(id)},${jsArg(s.name)})">${icon('trash', 16)}</button></div></div>`).join('')}</div>
+            <button class="iconbtn sm only-m" title="更多" onclick="event.stopPropagation();GB.snapMenu(event,${jsArg(id)},${jsArg(j.folder)},${jsArg(s.name)},${s.size || 0})">${icon('more', 18)}</button>
+            <button class="iconbtn sm hide-m" title="分享链接" onclick="GB.shareFile(${jsArg(j.folder + '/' + s.name)},${jsArg(s.name)},${s.size || 0})">${icon('share', 16)}</button>
+            <a class="iconbtn sm hide-m" title="下载" href="/api/jobs/${id}/snapshots/${encodeURIComponent(s.name)}/download">${icon('download', 16)}</a>
+            <button class="iconbtn sm hide-m" title="删除" onclick="GB.deleteSnap(${jsArg(id)},${jsArg(s.name)})">${icon('trash', 16)}</button></div></div>`).join('')}</div>
         <div class="list-f">${snaps.length} 份 · 合计 ${bytes(snaps.reduce((a, s) => a + s.size, 0))} · 保留最近 ${j.keep_last} 份 · <a class="link" href="#/drive/${encodeURIComponent(j.folder)}">在云盘中查看</a></div>`;
     } else if (tab === 'runs') {
       box.innerHTML = data.runs.length ? `<div class="list">${data.runs.map(runRow).join('')}</div>` : '<div class="card empty mini"><p>还没有运行记录</p></div>';
@@ -1860,6 +1883,8 @@ async function pageSettings(el) {
     S.setTab = k;
     navItems.forEach(a => a.classList.toggle('on', a.dataset.s === k));
     $$('.set-sec').forEach(sec => sec.classList.toggle('on', sec.id === 's-' + k));
+    const row = $('.set-nav'), on = $('.set-nav .li.on'); // on phones the tabs scroll sideways
+    if (on && row.scrollWidth > row.clientWidth) row.scrollTo({ left: on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2, behavior: 'smooth' });
   };
   navItems.forEach(a => a.onclick = () => setTab(a.dataset.s));
   setTab(initTab);
@@ -2086,6 +2111,14 @@ const AI = { msgs: [], busy: false, ctrl: null, big: false };
 try { AI.msgs = JSON.parse(localStorage.getItem(AI_KEY) || '[]'); } catch (e) {}
 const saveChat = () => { try { localStorage.setItem(AI_KEY, JSON.stringify(AI.msgs.slice(-40))); } catch (e) {} };
 
+// on phones the button gets out of the way while reading down a list
+let lastY = 0;
+window.addEventListener('scroll', () => {
+  const y = Math.max(0, scrollY);
+  if (Math.abs(y - lastY) < 8) return;
+  $('#fab')?.classList.toggle('away', y > lastY && y > 40);
+  lastY = y;
+}, { passive: true });
 function renderFab() {
   if ($('#fab')) return;
   const b = document.createElement('button');

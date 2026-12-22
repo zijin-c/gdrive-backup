@@ -229,7 +229,7 @@ h1{margin:0;font-size:18px;font-weight:700;word-break:break-all;line-height:1.4}
 .meta{margin:8px 0 22px;color:var(--label2);font-size:13px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap}
 .pill{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:99px;font-size:12px;font-weight:600;background:var(--fill2);color:var(--label2)}
 .pill.orange{background:rgba(255,149,0,.14);color:var(--orange)}
-.inp{width:100%;height:44px;border:0;border-radius:12px;background:var(--fill2);color:var(--label);padding:0 14px;font-size:15px;font-family:var(--mono);text-align:center;letter-spacing:.12em;outline:none;margin-bottom:12px}
+.inp{width:100%;height:44px;border:0;border-radius:12px;background:var(--fill2);color:var(--label);padding:0 14px;font-size:16px;font-family:var(--mono);text-align:center;letter-spacing:.12em;outline:none;margin-bottom:12px}
 .inp:focus{box-shadow:0 0 0 1.5px var(--blue),0 0 0 4px rgba(0,113,227,.2)}
 .btn{width:100%;height:44px;border:0;border-radius:99px;background:var(--blue);color:#fff;font-size:15px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;transition:transform .2s,background .2s}
 .btn:hover{background:var(--blue2)}.btn:active{transform:scale(.97)}.btn:disabled{opacity:.5;cursor:default}
