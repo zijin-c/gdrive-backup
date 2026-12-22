@@ -52,6 +52,7 @@ type Agent struct {
 	CreatedAt time.Time `json:"created_at"`
 	LastSeen  time.Time `json:"last_seen"`
 	Alerted   bool      `json:"alerted"`
+	Instance  string    `json:"instance,omitempty"` // process id sent by the agent's last hello
 }
 
 type Schedule struct {
@@ -89,6 +90,8 @@ type Run struct {
 	Created  time.Time `json:"created"`
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished"`
+
+	lastSeen time.Time // last progress push from the agent (memory only)
 }
 
 type Session struct {
@@ -136,6 +139,7 @@ type Store struct {
 	path string
 	dir  string
 	S    State
+	rev  int64 // bumped by every Save, tells standby panels when to sync
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -151,6 +155,15 @@ func OpenStore(dir string) (*Store, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
+	st.normalize()
+	return st, nil
+}
+
+// normalize fills defaults after the state was loaded from disk or from another panel.
+func (st *Store) normalize() {
+	for _, r := range st.S.Runs {
+		r.lastSeen = time.Now() // give agents time to report before calling their runs dead
+	}
 	if st.S.Sessions == nil {
 		st.S.Sessions = map[string]*Session{}
 	}
@@ -163,11 +176,11 @@ func OpenStore(dir string) (*Store, error) {
 	if st.S.Settings.TrashDays <= 0 {
 		st.S.Settings.TrashDays = 14
 	}
-	return st, nil
 }
 
 // Save must be called with mu held.
 func (st *Store) Save() {
+	st.rev++
 	if len(st.S.Runs) > maxRuns {
 		drop := st.S.Runs[:len(st.S.Runs)-maxRuns]
 		for _, r := range drop {

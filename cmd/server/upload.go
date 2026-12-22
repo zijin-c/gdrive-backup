@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gbackup/internal/proto"
@@ -23,9 +24,15 @@ type uploadSession struct {
 	cancel  context.CancelFunc
 	done    chan error
 
-	mu      sync.Mutex
-	lastAct time.Time
+	mu      sync.Mutex // held while a chunk is being written
 	closed  bool
+	lastAct atomic.Int64 // unix seconds
+}
+
+// Write passes chunk data on to rclone and marks the session as alive.
+func (u *uploadSession) Write(p []byte) (int, error) {
+	u.lastAct.Store(time.Now().Unix())
+	return u.pw.Write(p)
 }
 
 var (
@@ -38,10 +45,7 @@ func cleanupStaleUploads() {
 	uploadsMu.Lock()
 	var stale []*uploadSession
 	for id, u := range uploads {
-		u.mu.Lock()
-		idle := now.Sub(u.lastAct) > 15*time.Minute
-		u.mu.Unlock()
-		if idle {
+		if now.Unix()-u.lastAct.Load() > 15*60 {
 			stale = append(stale, u)
 			delete(uploads, id)
 		}
@@ -53,12 +57,11 @@ func cleanupStaleUploads() {
 }
 
 func (u *uploadSession) abort() {
+	// Not under mu: a stalled chunk holds it, and closing the pipe is what releases that chunk.
+	u.pw.CloseWithError(errors.New("upload aborted"))
+	u.cancel()
 	u.mu.Lock()
-	if !u.closed {
-		u.closed = true
-		u.pw.CloseWithError(errors.New("upload aborted"))
-		u.cancel()
-	}
+	u.closed = true
 	u.mu.Unlock()
 }
 
@@ -92,7 +95,7 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	pr, pw := io.Pipe()
 	cmd := rcloneCmd(ctx, dc, "rcat", dest, "--retries", "3", "--drive-chunk-size", "32M")
-	cmd.Stdin = pr
+	cmd.Stdin = &uploadBody{pr, cmd}
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	if err := cmd.Start(); err != nil {
@@ -133,8 +136,8 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 		pw:      pw,
 		cancel:  cancel,
 		done:    done,
-		lastAct: time.Now(),
 	}
+	sess.lastAct.Store(time.Now().Unix())
 	uploadsMu.Lock()
 	uploads[sess.id] = sess
 	uploadsMu.Unlock()
@@ -157,8 +160,7 @@ func (s *Server) handleDriveUploadChunk(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "上传会话已关闭")
 		return
 	}
-	sess.lastAct = time.Now()
-	if _, err := io.Copy(sess.pw, r.Body); err != nil {
+	if _, err := io.Copy(sess, r.Body); err != nil {
 		sess.closed = true
 		sess.pw.CloseWithError(err)
 		sess.cancel()
@@ -176,7 +178,6 @@ func (s *Server) handleDriveUploadChunk(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "写入分片失败："+err.Error())
 		return
 	}
-	sess.lastAct = time.Now()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

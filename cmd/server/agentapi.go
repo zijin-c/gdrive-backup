@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,6 +53,21 @@ func (s *Server) wake(agentID string) {
 	}
 }
 
+// Agents push progress every 2 seconds while a run is active.
+const runSilence = 2 * time.Minute
+
+// wakeAll ends the wait of every polling agent.
+func (s *Server) wakeAll() {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	for _, ch := range s.wakers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (s *Server) handleAgentHello(w http.ResponseWriter, r *http.Request, id string) {
 	var h proto.Hello
 	if err := readJSON(r, &h); err != nil {
@@ -67,15 +83,42 @@ func (s *Server) handleAgentHello(w http.ResponseWriter, r *http.Request, id str
 	}
 	a.Hostname, a.OS, a.Arch, a.Version, a.Rclone, a.Tools, a.Kernel = h.Hostname, h.OS, h.Arch, h.Version, h.Rclone, h.Tools, h.Kernel
 	a.DiskFree, a.DiskSize = h.DiskFree, h.DiskSize
-	// Agent (re)started: anything it was running is gone.
+	// Agents say hello every 10 minutes, not only on startup. A new instance id means the process
+	// restarted and whatever it was running is gone; otherwise only give up on runs that went silent
+	// (the task never arrived, or an agent too old to send an instance id restarted).
+	restarted := h.Instance != "" && h.Instance != a.Instance
+	if h.Instance != "" { // "gbackup-agent install" says hello without one
+		a.Instance = h.Instance
+	}
+	now := time.Now()
 	for _, rn := range s.st.S.Runs {
-		if rn.AgentID == id && rn.Status == "running" {
-			rn.Status, rn.Error, rn.Finished = "failed", "Agent 重启，任务中断", time.Now()
+		if rn.AgentID != id || (rn.Status != "running" && rn.Status != "queued") {
+			continue
+		}
+		// After a failover this panel may have missed what the agent already told the previous one.
+		if f, ok := h.Done[rn.ID]; ok {
+			s.finishRunLocked(rn, f)
+			continue
+		}
+		if slices.Contains(h.Active, rn.ID) {
+			if rn.Status == "queued" {
+				rn.Status, rn.Started = "running", now
+			}
+			rn.lastSeen = now
+			continue
+		}
+		if rn.Status != "running" {
+			continue
+		}
+		if restarted {
+			s.failRunLocked(rn, "Agent 重启，任务中断")
+		} else if now.Sub(rn.Started) > runSilence && now.Sub(rn.lastSeen) > runSilence {
+			s.failRunLocked(rn, "Agent 长时间没有上报进度，任务可能已中断")
 		}
 	}
 	s.st.Save()
 	s.st.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"ok": true, "server_version": proto.Version})
+	writeJSON(w, 200, proto.HelloReply{ServerVersion: proto.Version, Servers: s.cluster.urls()})
 }
 
 // handleAgentPoll is a long-poll: returns as soon as there is work, or after ~25s.
@@ -95,6 +138,10 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request, id stri
 	deadline := time.NewTimer(25 * time.Second)
 	defer deadline.Stop()
 	for {
+		if !s.active() { // became a standby meanwhile: the next poll is forwarded to the new active panel
+			writeJSON(w, 200, proto.PollResponse{Tasks: []proto.Task{}})
+			return
+		}
 		if tasks := s.collectTasks(id); len(tasks) > 0 {
 			writeJSON(w, 200, proto.PollResponse{Tasks: tasks})
 			return
@@ -108,6 +155,34 @@ func (s *Server) handleAgentPoll(w http.ResponseWriter, r *http.Request, id stri
 			return
 		}
 	}
+}
+
+// snapshotPrefixesLocked returns the current and former name prefixes of a job's snapshots.
+// Former ones come from the run history, so renames made before this existed are covered too.
+func (s *Server) snapshotPrefixesLocked(j *Job) []string {
+	out := []string{proto.Slug(j.Name)}
+	for _, r := range s.st.S.Runs {
+		if r.JobID != j.ID || r.Type != "backup" {
+			continue
+		}
+		if p, _, ok := proto.ParseSnapshot(r.Snapshot); ok && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// prunePrefixesLocked drops the prefixes that another job storing into the same folder also uses.
+func (s *Server) prunePrefixesLocked(j *Job) []string {
+	out := s.snapshotPrefixesLocked(j)
+	for _, o := range s.st.S.Jobs {
+		if o.ID == j.ID || o.Folder != j.Folder {
+			continue
+		}
+		theirs := s.snapshotPrefixesLocked(o)
+		out = slices.DeleteFunc(out, func(p string) bool { return slices.Contains(theirs, p) })
+	}
+	return out
 }
 
 func (s *Server) collectTasks(agentID string) []proto.Task {
@@ -138,13 +213,18 @@ func (s *Server) collectTasks(agentID string) []proto.Task {
 		}
 		dc, err := s.driveConfLocked()
 		if err != nil {
-			rn.Status, rn.Error, rn.Finished = "failed", err.Error(), time.Now()
 			s.st.AppendLog(rn.ID, []string{"✖ " + err.Error()})
+			s.failRunLocked(rn, err.Error())
 			s.st.Save()
-			go s.notifyRun(rn.ID)
 			continue
 		}
 		spec := j.JobSpec
+		if rn.Type == "backup" {
+			if spec.PrunePrefixes = s.prunePrefixesLocked(j); len(spec.PrunePrefixes) == 0 {
+				spec.KeepLast = 0 // can't tell our snapshots apart from another job's: delete nothing
+				s.st.AppendLog(rn.ID, []string{"⚠ 同一存放目录下有其他同名任务，本次不清理旧快照。请给任务改名或更换存放目录"})
+			}
+		}
 		t := proto.Task{ID: rn.ID, Type: rn.Type, RunID: rn.ID, Job: &spec, Drive: dc, Snapshot: rn.Snapshot, Target: rn.Target}
 		if j.Encrypt || strings.HasSuffix(rn.Snapshot, ".enc") {
 			t.EncKey = s.st.S.Settings.EncPassword
@@ -171,6 +251,7 @@ func (s *Server) handleAgentLog(w http.ResponseWriter, r *http.Request, id strin
 		writeErr(w, 404, "run not found")
 		return
 	}
+	rn.lastSeen = time.Now()
 	if lp.Bytes > 0 {
 		rn.Bytes = lp.Bytes
 	}
@@ -180,6 +261,31 @@ func (s *Server) handleAgentLog(w http.ResponseWriter, r *http.Request, id strin
 	s.st.mu.Unlock()
 	s.st.AppendLog(runID, lp.Lines)
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// finishRunLocked records the outcome of a run and sends the notification. The caller saves.
+func (s *Server) finishRunLocked(rn *Run, f proto.Finish) {
+	rn.Status, rn.Error, rn.Finished, rn.Phase = f.Status, f.Error, time.Now(), "done"
+	if f.Snapshot != "" {
+		rn.Snapshot = f.Snapshot
+	}
+	if f.Size > 0 {
+		rn.Size, rn.Bytes = f.Size, f.Size
+	}
+	if rn.Type == "backup" {
+		if j := s.st.Job(rn.JobID); j != nil {
+			j.LastRun, j.LastStatus = rn.Finished, rn.Status
+			if rn.Status == "success" {
+				j.LastSize = rn.Size
+			}
+		}
+	}
+	go s.notifyRun(rn.ID)
+	invalidateStorage()
+}
+
+func (s *Server) failRunLocked(rn *Run, msg string) {
+	s.finishRunLocked(rn, proto.Finish{Status: "failed", Error: msg})
 }
 
 func (s *Server) handleAgentFinish(w http.ResponseWriter, r *http.Request, id string) {
@@ -196,26 +302,9 @@ func (s *Server) handleAgentFinish(w http.ResponseWriter, r *http.Request, id st
 		writeErr(w, 404, "run not found")
 		return
 	}
-	rn.Status, rn.Error, rn.Finished, rn.Phase = f.Status, f.Error, time.Now(), "done"
-	if f.Snapshot != "" {
-		rn.Snapshot = f.Snapshot
-	}
-	if f.Size > 0 {
-		rn.Size = f.Size
-		rn.Bytes = f.Size
-	}
-	if rn.Type == "backup" {
-		if j := s.st.Job(rn.JobID); j != nil {
-			j.LastRun, j.LastStatus = rn.Finished, rn.Status
-			if rn.Status == "success" {
-				j.LastSize = rn.Size
-			}
-		}
-	}
+	s.finishRunLocked(rn, f)
 	s.st.Save()
 	s.st.mu.Unlock()
-	go s.notifyRun(runID)
-	invalidateStorage()
 	s.wake(id) // there may be more queued work
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

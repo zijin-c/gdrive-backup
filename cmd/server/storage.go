@@ -25,6 +25,7 @@ type usageGroup struct {
 	Bytes  int64     `json:"bytes"`
 	Files  int       `json:"files"`
 	Latest time.Time `json:"latest"`
+	Group  string    `json:"group,omitempty"` // for jobs: key of the server group they count towards
 }
 
 type storageInfo struct {
@@ -46,6 +47,8 @@ type storageInfo struct {
 	DriveName  string       `json:"drive_name"`
 	Root       string       `json:"root"`
 	Updated    time.Time    `json:"updated"`
+
+	dirs map[string]int64 // total size of every folder, for the file browser
 }
 
 type driveEntry struct {
@@ -83,21 +86,73 @@ func (s *Server) folderLabels() (agents map[string][2]string, jobs map[string][2
 	s.st.mu.Lock()
 	defer s.st.mu.Unlock()
 	agents, jobs = map[string][2]string{}, map[string][2]string{}
+	base := strings.Trim(s.st.S.Settings.BackupFolder, "/")
+	shared := map[string]bool{base: true} // folders that hold more than one server
 	for _, j := range s.st.S.Jobs {
 		jobs[j.Folder] = [2]string{j.Name, j.ID}
 		parent := path.Dir(j.Folder)
-		if parent != "." && parent != "" {
-			if a := s.st.Agent(j.AgentID); a != nil {
-				agents[parent] = [2]string{a.Name, a.ID}
+		if parent == "." || parent == "" || shared[parent] {
+			continue
+		}
+		if a := s.st.Agent(j.AgentID); a != nil {
+			if cur, ok := agents[parent]; ok && cur[1] != a.ID {
+				delete(agents, parent)
+				shared[parent] = true
+				continue
 			}
+			agents[parent] = [2]string{a.Name, a.ID}
 		}
 	}
 	for _, a := range s.st.S.Agents {
-		if _, ok := agents[proto.Slug(a.Name)]; !ok {
-			agents[proto.Slug(a.Name)] = [2]string{a.Name, a.ID}
+		slug := proto.Slug(a.Name)
+		for _, dir := range []string{path.Join(base, slug), slug} { // slug alone: layout before BackupFolder existed
+			if _, ok := agents[dir]; !ok && !shared[dir] {
+				agents[dir] = [2]string{a.Name, a.ID}
+			}
 		}
 	}
 	return
+}
+
+// jobOwners maps job folders to the server they belong to, skipping folders used by several servers.
+func (s *Server) jobOwners() map[string][2]string {
+	s.st.mu.Lock()
+	defer s.st.mu.Unlock()
+	owners, mixed := map[string][2]string{}, map[string]bool{}
+	for _, j := range s.st.S.Jobs {
+		a := s.st.Agent(j.AgentID)
+		if a == nil || mixed[j.Folder] {
+			continue
+		}
+		if cur, ok := owners[j.Folder]; ok && cur[1] != a.ID {
+			delete(owners, j.Folder)
+			mixed[j.Folder] = true
+			continue
+		}
+		owners[j.Folder] = [2]string{a.Name, a.ID}
+	}
+	return owners
+}
+
+// serverGroup decides which server the files in dir count towards: the job storing there, else a
+// known server folder, else the first folder below the backup folder. id is "" when unknown.
+func serverGroup(dir, base string, owners, agents map[string][2]string) (key, name, id string) {
+	for _, m := range []map[string][2]string{owners, agents} {
+		for d := dir; d != "." && d != ""; d = path.Dir(d) {
+			if a, ok := m[d]; ok {
+				return "agent:" + a[1], a[0], a[1]
+			}
+		}
+	}
+	if rel, ok := strings.CutPrefix(dir, base+"/"); ok && base != "" {
+		top, _, _ := strings.Cut(rel, "/")
+		return base + "/" + top, top, ""
+	}
+	if dir == base {
+		return base, base, ""
+	}
+	top, _, _ := strings.Cut(dir, "/")
+	return top, top, ""
 }
 
 func (s *Server) decorate(e *driveEntry, agents, jobs map[string][2]string) {
@@ -174,7 +229,20 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 		return info
 	}
 	agentLbl, jobLbl := s.folderLabels()
+	owners, base := s.jobOwners(), strings.Trim(cfg.BackupFolder, "/")
+	info.dirs = map[string]int64{}
 	ag, jb := map[string]*usageGroup{}, map[string]*usageGroup{}
+	add := func(m map[string]*usageGroup, g usageGroup, size int64, mod time.Time) {
+		if m[g.Key] == nil {
+			m[g.Key] = &g
+		}
+		t := m[g.Key]
+		t.Bytes += size
+		t.Files++
+		if mod.After(t.Latest) {
+			t.Latest = mod
+		}
+	}
 	var files []driveEntry
 	for _, it := range items {
 		if strings.HasPrefix(it.Name, ".gbackup-probe") || it.Path == trashFolder || strings.HasPrefix(it.Path, trashFolder+"/") {
@@ -191,52 +259,22 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 		if e.Enc {
 			info.Encrypted += it.Size
 		}
-		parts := strings.Split(it.Path, "/")
-		if len(parts) >= 2 {
-			top := parts[0]
-			g := ag[top]
-			if g == nil {
-				g = &usageGroup{Key: top, Name: top}
-				if l, ok := agentLbl[top]; ok {
-					g.Name, g.ID = l[0], l[1]
-				}
-				ag[top] = g
-			}
-			g.Bytes += it.Size
-			g.Files++
-			if it.ModTime.After(g.Latest) {
-				g.Latest = it.ModTime
-			}
+		dir := path.Dir(it.Path)
+		if dir == "." { // loose file in the root
+			continue
 		}
-		jk := path.Dir(it.Path)
-		if jk == "." {
-			jk = ""
+		for d := dir; d != "."; d = path.Dir(d) {
+			info.dirs[d] += it.Size
 		}
-		if jk != "" {
-			if l, ok := jobLbl[jk]; ok {
-				g := jb[jk]
-				if g == nil {
-					g = &usageGroup{Key: jk, Name: l[0], ID: l[1]}
-					jb[jk] = g
-				}
-				g.Bytes += it.Size
-				g.Files++
-				if it.ModTime.After(g.Latest) {
-					g.Latest = it.ModTime
-				}
-			} else if len(parts) >= 3 {
-				jk2 := parts[0] + "/" + parts[1]
-				g := jb[jk2]
-				if g == nil {
-					g = &usageGroup{Key: jk2, Name: parts[1]}
-					jb[jk2] = g
-				}
-				g.Bytes += it.Size
-				g.Files++
-				if it.ModTime.After(g.Latest) {
-					g.Latest = it.ModTime
-				}
-			}
+		key, name, id := serverGroup(dir, base, owners, agentLbl)
+		add(ag, usageGroup{Key: key, Name: name, ID: id}, it.Size, it.ModTime)
+		if l, ok := jobLbl[dir]; ok {
+			add(jb, usageGroup{Key: dir, Name: l[0], ID: l[1], Group: key}, it.Size, it.ModTime)
+		} else if depth := strings.Count(strings.TrimPrefix(dir, base+"/"), "/"); depth >= 1 {
+			// folder of a deleted job: <server>/<job>, possibly below the backup folder
+			parts := strings.Split(dir, "/")
+			jk := strings.Join(parts[:len(parts)-depth+1], "/")
+			add(jb, usageGroup{Key: jk, Name: path.Base(jk), Group: key}, it.Size, it.ModTime)
 		}
 	}
 	for _, g := range ag {
@@ -338,16 +376,9 @@ func (s *Server) handleDriveList(w http.ResponseWriter, r *http.Request) {
 	// folder sizes come from the cached usage scan when available
 	storageMu.Lock()
 	if storageCache != nil {
-		sizes := map[string]int64{}
-		for _, g := range storageCache.Agents {
-			sizes[g.Key] = g.Bytes
-		}
-		for _, g := range storageCache.Jobs {
-			sizes[g.Key] = g.Bytes
-		}
 		for i := range entries {
 			if entries[i].Dir {
-				if v, ok := sizes[entries[i].Path]; ok {
+				if v, ok := storageCache.dirs[entries[i].Path]; ok {
 					entries[i].Size = v
 				}
 			}
@@ -394,11 +425,7 @@ func (s *Server) handleDriveDownload(w http.ResponseWriter, r *http.Request) {
 	name := path.Base(p)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
-	cmd := rcloneCmd(r.Context(), dc, "cat", proto.JoinRemote(dc.Remote, p))
-	cmd.Stdout = w
-	if err := cmd.Run(); err != nil {
-		http.Error(w, err.Error(), 502)
-	}
+	s.streamFile(w, r, dc, p)
 }
 
 func (s *Server) handleDrivePreview(w http.ResponseWriter, r *http.Request) {
@@ -417,13 +444,9 @@ func (s *Server) handleDrivePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	}
-	w.Header().Set("Content-Type", ct)
+	setImageHeaders(w, ct)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	cmd := rcloneCmd(r.Context(), dc, "cat", proto.JoinRemote(dc.Remote, p))
-	cmd.Stdout = w
-	if err := cmd.Run(); err != nil {
-		http.Error(w, err.Error(), 502)
-	}
+	s.streamFile(w, r, dc, p)
 }
 
 func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
@@ -508,7 +531,7 @@ func (s *Server) handleDriveUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	dest := proto.JoinRemote(dc.Remote, dir, name)
 	cmd := rcloneCmd(r.Context(), dc, "rcat", dest, "--retries", "3", "--drive-chunk-size", "32M")
-	cmd.Stdin = r.Body
+	cmd.Stdin = &uploadBody{r.Body, cmd}
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {

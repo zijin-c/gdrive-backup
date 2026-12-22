@@ -563,7 +563,9 @@ details.more[open] summary { margin-bottom: 12px; }
 #toasts { position: fixed; z-index: 200; top: 14px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 18px 0 12px; border-radius: 99px; background: #000; color: #fff; font-size: var(--fs-base); font-weight: 500; box-shadow: 0 10px 30px rgba(0,0,0,.25); animation: island .6s var(--spring) both; max-width: min(520px, 92vw); white-space: nowrap; overflow: hidden; }
 :root[data-theme="dark"] .toast { background: #1c1c1e; box-shadow: 0 0 0 .5px rgba(255,255,255,.12), 0 10px 30px rgba(0,0,0,.6); }
-.toast .ti { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: #fff; }
+.toast.error { height: auto; min-height: 40px; padding-block: 9px; border-radius: 20px; }
+.toast.error .ell { white-space: normal; overflow-wrap: anywhere; }
+.toast .ti { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: #fff; }
 .toast.success .ti { background: var(--green); } .toast.error .ti { background: var(--red); } .toast.info .ti { background: var(--blue); }
 .toast.out { animation: island-out .35s var(--out) forwards; }
 @keyframes island { from { opacity: 0; transform: translateY(-24px) scale(.6); width: 40px; } }

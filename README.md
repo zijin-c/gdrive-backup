@@ -4,7 +4,7 @@
 
 ```
 ┌──────────── 你的 VPS ────────────┐
-│  GBackup 面板 (Docker, :8080)    │◀── 浏览器
+│  GBackup 面板 (Docker, :28473)   │◀── 浏览器
 │  调度 / 日志 / 快照 / 通知       │
 └──────────────▲───────────────────┘
                │ Agent 主动长连接（被备份的服务器无需开放端口）
@@ -27,6 +27,7 @@
 - 实时日志、进度、14 天统计图表
 - 一键还原到原服务器或另一台服务器（迁移、灾难恢复）；也可以直接从浏览器下载快照
 - Telegram / Webhook 通知：失败、成功、服务器离线
+- **高可用**：面板可以同时跑在多台 VPS 上，主面板故障时备用面板自动接管
 
 ---
 
@@ -63,14 +64,14 @@ docker compose up -d --build
 docker compose logs -f gbackup
 ```
 
-浏览器打开 `http://VPS_IP:8080`，用 `.env` 里的密码登录。
+浏览器打开 `http://VPS_IP:28473`，用 `.env` 里的密码登录。
 
 ### 启用 HTTPS（强烈建议）
 
 Agent 令牌和登录密码走 HTTP 是明文传输，有域名的话建议开 HTTPS：
 
 1. 把域名（如 `backup.example.com`）的 A 记录解析到 VPS
-2. 编辑 `.env`：`DOMAIN=backup.example.com`，`GB_PORT_BIND=127.0.0.1:8080`
+2. 编辑 `.env`：`DOMAIN=backup.example.com`，`GB_PORT_BIND=127.0.0.1:28473`
 3. 防火墙放行 80、443
 4. `docker compose --profile https up -d --build`
 
@@ -113,6 +114,27 @@ systemctl daemon-reload && systemctl enable --now gbackup
 
    几秒后面板会显示「已连接」。面板所在的 VPS 自己也可以装 Agent 来备份自己。
 5. **新建备份任务**：选择服务器 →「浏览服务器」勾选目录 → 选计划 → 保存并立即备份
+
+## 多台面板互为备份（高可用）
+
+在两台（或更多）VPS 上各跑一个面板：一台是主面板，其余是备用。备用面板每 3 秒同步一次主面板的配置、任务、运行记录和日志；主面板失联约 1 分钟后，备用面板自动接管，Agent 自动改连，并发送通知。
+
+**启用**：打开「设置 → 高可用」，填两台面板的地址，按提示在两台 VPS 上各运行一条命令。之后在每台服务器上重新运行一次安装命令，把 Agent 升级到 1.1.0 以上。
+
+**工作方式**
+
+- 打开任何一台面板的地址都能使用，备用面板会把请求转发给主面板
+- 接管前会先问各台服务器的 Agent：多数 Agent 也连不上主面板才接管。只是两台面板之间网络不通时不会切换，避免同一个任务跑两遍
+- 如果没有任何 Agent 连得上备用面板，它无法判断是谁的网络坏了，就不会自动接管；这时打开备用面板的地址，可以输入密码手动接管。所以至少要有一个 Agent **不在**主面板那台 VPS 上
+- 正在运行的备份不会中断：数据由 Agent 直接传到 Google Drive，结果会报告给新的主面板
+- 旧的主面板恢复后自动变成备用，不会抢回来；想换回去，在「设置 → 高可用」点「设为主面板」
+- 故障前最后几秒内的改动可能来不及同步而丢失
+
+**地址怎么填**：每台面板要有自己的地址，面板之间、以及所有服务器都能访问到。面板之间同步的数据用集群密钥加密，但转发的网页请求和 Agent 的连接不会额外加密，所以请用 HTTPS，或者只在 WireGuard / Tailscale 等内网里用 HTTP。两台 VPS 的系统时间相差不能超过 5 分钟。
+
+**想用同一个域名访问**：用 Cloudflare Tunnel，在每台 VPS 上用同一个 tunnel 令牌各运行一个 `cloudflared`，都指向本机面板。任何一台停机时 Cloudflare 会自动走另一台。
+
+**更新**：先更新备用面板，再更新主面板；主面板重启在 45 秒内完成不会触发切换。
 
 ## AI 助手
 
@@ -178,6 +200,7 @@ sha256sum 文件  # 与同名 .sha256 文件对比
 
 ```
 cmd/server/      面板服务端（Go，内嵌 Web UI 和 Agent 二进制）
+  cluster.go     多台面板的数据同步与自动切换
   ai.go          AI 助手：服务端工具循环（Claude 用官方 anthropic-sdk-go，其他走 OpenAI 兼容接口）
   web/           前端：原生 JS，无构建步骤、无 CDN 依赖
   install.sh     Agent 一键安装脚本模板
@@ -186,7 +209,7 @@ internal/proto/  两端共享的数据结构
 Dockerfile, docker-compose.yml, Caddyfile, build.sh
 ```
 
-**环境变量**：`GB_DATA` 数据目录 · `GB_ADDR` 监听地址 · `GB_ADMIN_PASSWORD` 初始密码 · `GB_PUBLIC_URL` 对外地址 · `TZ` 时区 · `GB_DEV_REMOTE` 开发用，把备份写到本地目录而不是 Google Drive
+**环境变量**：`GB_DATA` 数据目录 · `GB_ADDR` 监听地址 · `GB_ADMIN_PASSWORD` 初始密码 · `GB_PUBLIC_URL` 对外地址 · `TZ` 时区 · `GB_NODE_URL` / `GB_PEERS` / `GB_CLUSTER_SECRET` / `GB_CLUSTER_ROLE` 高可用 · `GB_DEV_REMOTE` 开发用，把备份写到本地目录而不是 Google Drive
 
 ## 关于存储空间
 

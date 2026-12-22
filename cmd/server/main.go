@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ var installScript string
 type Server struct {
 	st      *Store
 	dataDir string
+	cluster *cluster // nil when this is the only panel
 
 	wmu     sync.Mutex
 	wakers  map[string]chan struct{} // agentID -> wake long-poll
@@ -67,7 +69,14 @@ func main() {
 		rpcWait: map[string]chan *proto.RPCResult{},
 		fails:   map[string][]time.Time{},
 	}
+	if s.cluster, err = newCluster(s); err != nil {
+		log.Fatalf("集群配置有误: %v", err)
+	}
 	s.ensurePassword()
+	if s.cluster != nil {
+		s.cluster.round() // find out who is in charge before serving anyone
+		go s.cluster.run()
+	}
 
 	go s.scheduler()
 
@@ -76,7 +85,7 @@ func main() {
 
 	addr := env("GB_ADDR", ":8080")
 	log.Printf("GBackup %s listening on %s (data: %s)", proto.Version, addr, dataDir)
-	srv := &http.Server{Addr: addr, Handler: logMW(mux), ReadHeaderTimeout: 15 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: logMW(s.clusterMW(mux)), ReadHeaderTimeout: 15 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }
 
@@ -200,6 +209,16 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /s/{id}/download", s.handleShareDownload)
 	mux.HandleFunc("GET /api/public/share/{id}", s.handleShareInfo)
 
+	// cluster
+	mux.HandleFunc("GET /api/cluster/status", s.auth(s.handleClusterStatus))
+	mux.HandleFunc("POST /api/cluster/handover", s.auth(s.handleClusterHandover))
+	mux.HandleFunc("POST /api/cluster/promote", s.handlePromote)
+	mux.HandleFunc("GET /api/cluster/ping", s.peer(s.handleClusterPing))
+	mux.HandleFunc("GET /api/cluster/state", s.peer(s.handleClusterState))
+	mux.HandleFunc("GET /api/cluster/log/{id}", s.peer(s.handleClusterLog))
+	mux.HandleFunc("POST /api/cluster/takeover", s.peer(s.handleClusterTakeover))
+	mux.HandleFunc("POST /api/agent/node", s.handleAgentNode)
+
 	// agent API
 	mux.HandleFunc("POST /api/agent/hello", s.agentAuth(s.handleAgentHello))
 	mux.HandleFunc("GET /api/agent/poll", s.agentAuth(s.handleAgentPoll))
@@ -227,15 +246,29 @@ func readJSON(r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20)).Decode(v)
 }
 
+// clientIP returns the address used for login throttling, so it must not be spoofable.
+// X-Forwarded-For only counts when the connection comes from a loopback/private address (Caddy,
+// cloudflared, the Docker gateway). Proxies append to that header, so it is read from the right:
+// everything left of the first public address was supplied by the client.
 func clientIP(r *http.Request) string {
-	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-		return strings.TrimSpace(strings.Split(xf, ",")[0])
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		h = r.RemoteAddr
 	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return xr
+	peer, err := netip.ParseAddr(h)
+	if err != nil {
+		return h
 	}
-	h, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return h
+	ip := peer.Unmap()
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0 && (ip.IsLoopback() || ip.IsPrivate()); i-- {
+		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break
+		}
+		ip = hop.Unmap()
+	}
+	return ip.String()
 }
 
 func (s *Server) publicURL(r *http.Request) string {
@@ -296,7 +329,8 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+// checkLogin verifies the admin password, throttled per address. It writes the error response itself.
+func (s *Server) checkLogin(w http.ResponseWriter, r *http.Request, password string) bool {
 	ip := clientIP(r)
 	s.failMu.Lock()
 	recent := s.fails[ip][:0]
@@ -310,8 +344,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.failMu.Unlock()
 	if blocked {
 		writeErr(w, 429, "尝试次数过多，请 15 分钟后再试")
-		return
+		return false
 	}
+	s.st.mu.Lock()
+	hash := s.st.S.Settings.PasswordHash
+	s.st.mu.Unlock()
+	if !checkPassword(hash, password) {
+		s.failMu.Lock()
+		s.fails[ip] = append(s.fails[ip], time.Now())
+		s.failMu.Unlock()
+		time.Sleep(600 * time.Millisecond)
+		writeErr(w, 401, "密码错误")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -319,15 +368,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.st.mu.Lock()
-	hash := s.st.S.Settings.PasswordHash
-	s.st.mu.Unlock()
-	if !checkPassword(hash, req.Password) {
-		s.failMu.Lock()
-		s.fails[ip] = append(s.fails[ip], time.Now())
-		s.failMu.Unlock()
-		time.Sleep(600 * time.Millisecond)
-		writeErr(w, 401, "密码错误")
+	if !s.checkLogin(w, r, req.Password) {
 		return
 	}
 	tok := newID(24)

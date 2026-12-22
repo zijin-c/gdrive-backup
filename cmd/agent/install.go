@@ -42,7 +42,8 @@ func install(server, token string) error {
 		return errors.New("请用 root 运行")
 	}
 	server = strings.TrimRight(server, "/")
-	a := &Agent{cfg: Config{Server: server, Token: token}, http: &http.Client{Timeout: 20 * time.Second}}
+	cfg := Config{Server: server, Token: token}
+	a := &Agent{cfg: cfg, srv: newServers(cfg), http: &http.Client{Timeout: 20 * time.Second}}
 	if err := a.hello(); err != nil {
 		if strings.Contains(err.Error(), "401") {
 			return errors.New("令牌无效，请回到面板重新复制安装命令")
@@ -59,7 +60,7 @@ func install(server, token string) error {
 	if err := os.MkdirAll("/etc/gbackup", 0o700); err != nil {
 		return err
 	}
-	b, _ := json.MarshalIndent(Config{Server: server, Token: token}, "", "  ")
+	b, _ := json.MarshalIndent(a.cfg, "", "  ")
 	if err := os.WriteFile(defaultConfig, b, 0o600); err != nil {
 		return err
 	}

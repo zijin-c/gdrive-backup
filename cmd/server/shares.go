@@ -193,7 +193,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(name, ".sha256") {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		} else if ct := imageContentType(name); ct != "" {
-			w.Header().Set("Content-Type", ct)
+			setImageHeaders(w, ct)
 			w.Header().Set("Cache-Control", "private, max-age=300")
 		} else {
 			w.Header().Set("Content-Type", "application/octet-stream")
@@ -202,11 +202,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
 	}
-	cmd := rcloneCmd(r.Context(), dc, "cat", proto.JoinRemote(dc.Remote, p))
-	cmd.Stdout = w
-	if err := cmd.Run(); err != nil {
-		http.Error(w, err.Error(), 502)
-	}
+	s.streamFile(w, r, dc, p)
 }
 
 func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request) {

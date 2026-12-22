@@ -204,6 +204,7 @@ async function api(method, url, body) {
   let data = null;
   try { data = await r.json(); } catch (e) {}
   if (r.status === 401 && url !== '/api/login') { showLogin(); throw new Error('请先登录'); }
+  if (r.status === 503 && data && data.standby && !S.me) showStandby(data.standby);
   if (!r.ok) throw new Error((data && data.error) || `请求失败（${r.status}）`);
   return data;
 }
@@ -405,6 +406,35 @@ GB.toggleTheme = () => {
 GB.logout = async () => { await api('POST', '/api/logout').catch(() => {}); showLogin(); };
 
 // ================= login =================
+// Shown by a standby panel while the active one is unreachable.
+function showStandby(info) {
+  if ($('#sb')) return;
+  $('#app').innerHTML = `<div class="login"><form class="login-box" id="sb">
+      <div class="appicon">${APPICON(58)}</div>
+      <h1>主面板失联</h1>
+      <p id="sb-t"></p>
+      <div class="stack" style="width:100%;margin-top:6px"><input class="inp" type="password" id="sb-pw" placeholder="管理员密码" autocomplete="current-password"><button class="btn" id="sb-go" type="submit">不等了，立即接管</button>
+      <p class="xs faint">只有确定主面板已经停止工作时才手动接管，否则两台面板可能同时运行备份。</p></div>
+    </form></div>`;
+  const draw = (x) => {
+    $('#sb-t').textContent = !x.synced ? '这台备用面板还没有同步过数据，请先恢复主面板。' : x.wait > 0 ? `当前是备用面板，约 ${x.wait} 秒后自动接管…` : x.blocked ? `没有自动接管：${x.blocked}。` : '正在接管…';
+    $('#sb-go').disabled = !x.synced;
+  };
+  draw(info);
+  const timer = setInterval(async () => {
+    if (!$('#sb')) return clearInterval(timer);
+    try {
+      const r = await fetch('/api/me', { credentials: 'same-origin' });
+      if (r.status === 503) { const d = await r.json(); if (d.standby && $('#sb')) draw(d.standby); return; }
+      clearInterval(timer); boot();
+    } catch (e) {}
+  }, 3000);
+  $('#sb').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await busy($('#sb-go'), () => api('POST', '/api/cluster/promote', { password: $('#sb-pw').value })); clearInterval(timer); toast('已接管'); boot(); }
+    catch (err) { toast(err.message, 'error'); }
+  };
+}
 function showLogin() {
   S.me = null; setRefresh(null);
   layers.slice().forEach(l => l.close());
@@ -539,6 +569,22 @@ function entriesSig(list) {
   return JSON.stringify((list || []).map(x => [x.path, x.size, x.mtime, x.dir, x.label || '', !!x._syncing]));
 }
 
+// mtime in the URL: previews are cached for an hour, and an overwritten file must not show its old picture
+const previewUrl = (e) => `/api/drive/preview?path=${encodeURIComponent(e.path)}&v=${encodeURIComponent(e.mtime || '')}`;
+// Phones call every photo taken from the file picker "image.jpg", so a second one would replace the first.
+function uploadName(f, used) {
+  const ext = (f.name.match(/\.\w+$/) || [''])[0];
+  let base = f.name.slice(0, f.name.length - ext.length);
+  if (/^(image|photo|picture|video|capturedimage|capturedvideo)$/i.test(base)) {
+    const d = new Date(), p = (n) => String(n).padStart(2, '0');
+    base = `${/^video\//.test(f.type) ? 'VID' : 'IMG'}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  }
+  let name = base + ext;
+  for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base}_${i}${ext}`;
+  used.add(name.toLowerCase());
+  return name;
+}
+
 async function pageDrive(el, rawPath) {
   DV.path = rawPath ? decodeURIComponent(rawPath) : '';
   DV.sel = null; DV.q = '';
@@ -573,6 +619,14 @@ async function pageDrive(el, rawPath) {
     if (!files.length) return;
     const bar = $('#dv-upbar');
     const CHUNK = 50 * 1024 * 1024;
+    const dir = DV.path; // the user may browse elsewhere while this runs
+    const used = new Set(); // names taken within this batch
+    // Read into memory before sending: camera apps may still rewrite or remove a fresh photo, which
+    // would break the request halfway with nothing but a generic network error.
+    const readBlob = async (blob) => {
+      try { return new Blob([await blob.arrayBuffer()]); }
+      catch (e) { throw new Error('读取失败，请先用相机拍好，再从相册选择上传'); }
+    };
     const sendBlob = (url, blob, onProg) => new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', url);
@@ -586,9 +640,16 @@ async function pageDrive(el, rawPath) {
         try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
         reject(new Error(msg));
       };
-      xhr.onerror = () => reject(new Error('网络中断，上传失败'));
+      xhr.onerror = () => reject(Object.assign(new Error('网络中断，上传失败'), { network: true }));
       xhr.send(blob);
     });
+    // Connections often drop while the camera is in front; a whole-file upload is safe to repeat.
+    const sendWithRetry = async (...args) => {
+      for (let n = 0; ; n++) {
+        try { return await sendBlob(...args); }
+        catch (e) { if (!e.network || n >= 2) throw e; await new Promise(r => setTimeout(r, 1000 * (n + 1))); }
+      }
+    };
     const setProg = (loaded, total, extra = '') => {
       const pct = total > 0 ? Math.min(99, Math.round(loaded / total * 100)) : 0;
       const p = $('#up-p'), t = $('#up-pct'), m = $('#up-m');
@@ -598,18 +659,18 @@ async function pageDrive(el, rawPath) {
     };
     let ok = 0;
     for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      if (bar) bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600">正在上传 (${i + 1}/${files.length})：${esc(f.name)}</div><div class="xs muted" id="up-m">${bytes(f.size)}</div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right">0%</span></div>`;
+      const f = files[i], name = uploadName(f, used);
+      if (bar) bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600">正在上传 (${i + 1}/${files.length})：${esc(name)}</div><div class="xs muted" id="up-m">${bytes(f.size)}</div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right">0%</span></div>`;
       try {
         if (f.size <= CHUNK) {
-          await sendBlob(`/api/drive/upload?path=${encodeURIComponent(DV.path)}&name=${encodeURIComponent(f.name)}`, f, (loaded) => setProg(loaded, f.size));
+          await sendWithRetry(`/api/drive/upload?path=${encodeURIComponent(dir)}&name=${encodeURIComponent(name)}`, await readBlob(f), (loaded) => setProg(loaded, f.size));
         } else {
-          const init = await api('POST', '/api/drive/upload/init', { path: DV.path, name: f.name });
+          const init = await api('POST', '/api/drive/upload/init', { path: dir, name });
           const step = init.chunk_size || CHUNK;
           const totalChunks = Math.ceil(f.size / step);
           try {
             for (let off = 0, idx = 0; off < f.size; off += step, idx++) {
-              const slice = f.slice(off, Math.min(f.size, off + step));
+              const slice = await readBlob(f.slice(off, Math.min(f.size, off + step)));
               await sendBlob(`/api/drive/upload/${encodeURIComponent(init.id)}/chunk`, slice, (loaded) => {
                 setProg(off + loaded, f.size, `${bytes(off + loaded)} / ${bytes(f.size)} · 分片 ${idx + 1}/${totalChunks}`);
               });
@@ -622,13 +683,13 @@ async function pageDrive(el, rawPath) {
           }
         }
         ok++;
-      } catch (err) { toast(`${f.name}：${err.message}`, 'error'); }
+      } catch (err) { toast(`${name}：${err.message}`, 'error'); }
     }
     if (bar) bar.innerHTML = '';
     if (ok) {
       toast(ok === 1 ? '文件已上传' : `已上传 ${ok} 个文件`);
-      delete DV.cache[DV.path];
-      loadDir(true);
+      delete DV.cache[dir];
+      if (DV.path === dir) loadDir(true);
       loadStorage(true).then(() => { drawStorage(); drawExtra(); });
     }
   };
@@ -667,8 +728,10 @@ async function pageDrive(el, rawPath) {
     $('#mk-n', d.el).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); goMk(); } };
   };
   DV.promptMkdir = promptMkdir;
-  $('#dv-up').onclick = () => $('#dv-upf').click();
-  $('#dv-upf').onchange = (e) => { uploadFiles(e.target.files); e.target.value = ''; };
+  // Reset before picking, not after: clearing the input can release a photo that is still being read.
+  const pickFiles = () => { const inp = $('#dv-upf'); if (inp) { inp.value = ''; inp.click(); } };
+  $('#dv-up').onclick = pickFiles;
+  $('#dv-upf').onchange = (e) => uploadFiles(e.target.files);
   const fbox = $('#dv-files');
   fbox.ondragover = (e) => { e.preventDefault(); fbox.classList.add('drop-over'); };
   fbox.ondragleave = (e) => { if (!fbox.contains(e.relatedTarget)) fbox.classList.remove('drop-over'); };
@@ -686,7 +749,7 @@ async function pageDrive(el, rawPath) {
     $$('[data-p]', fbox).forEach(x => x.classList.remove('picked'));
     ctxMenu(ev.clientX, ev.clientY, [
       { icon: 'folder', label: '新建文件夹', run: () => promptMkdir() },
-      { icon: 'upload', label: '上传文件…', run: () => $('#dv-upf')?.click() },
+      { icon: 'upload', label: '上传文件…', run: pickFiles },
       '-',
       { icon: 'refresh', label: '刷新', run: () => loadDir(true) },
     ]);
@@ -755,7 +818,7 @@ function entryIcon(e, s) {
   if (e.dir) return FOLDER(s);
   if (isImg(e.name)) {
     const cls = s >= 48 ? 'fi-img' : 'fi-s-img';
-    return `<div class="${cls}"><img src="/api/drive/preview?path=${encodeURIComponent(e.path)}" alt="${esc(e.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="fi-fb">${DOC(e.name, s * .72)}</span></div>`;
+    return `<div class="${cls}"><img src="${esc(previewUrl(e))}" alt="${esc(e.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="fi-fb">${DOC(e.name, s * .72)}</span></div>`;
   }
   return DOC(e.name, s * .72);
 }
@@ -815,9 +878,9 @@ function drawFiles(noAnim = false) {
     n.oncontextmenu = (ev) => { ev.preventDefault(); ev.stopPropagation(); DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); ctxMenu(ev.clientX, ev.clientY, entryActions(e)); };
   });
 }
-GB.previewImg = (filePath, fileName, fileSize = 0) => {
+GB.previewImg = (filePath, fileName, fileSize = 0, mtime = '') => {
   $('#lb')?.remove();
-  const url = '/api/drive/preview?path=' + encodeURIComponent(filePath);
+  const url = esc(previewUrl({ path: filePath, mtime }));
   const el = document.createElement('div');
   el.className = 'lb-veil'; el.id = 'lb';
   el.innerHTML = `<div class="lb-top">
@@ -835,14 +898,14 @@ GB.previewImg = (filePath, fileName, fileSize = 0) => {
 
 function openEntry(e) {
   if (e.dir) go('#/drive/' + encodeURIComponent(e.path));
-  else if (isImg(e.name)) GB.previewImg(e.path, e.name, e.size);
+  else if (isImg(e.name)) GB.previewImg(e.path, e.name, e.size, e.mtime);
   else window.location.href = '/api/drive/download?path=' + encodeURIComponent(e.path);
 }
 function entryActions(e) {
   const a = [];
   if (e.dir) a.push({ icon: 'folder', label: '打开', run: () => openEntry(e) });
   else {
-    if (isImg(e.name)) a.push({ icon: 'image', label: '预览图片', run: () => GB.previewImg(e.path, e.name, e.size) });
+    if (isImg(e.name)) a.push({ icon: 'image', label: '预览图片', run: () => GB.previewImg(e.path, e.name, e.size, e.mtime) });
     a.push({ icon: 'download', label: '下载', run: () => { window.location.href = '/api/drive/download?path=' + encodeURIComponent(e.path); } });
     a.push({ icon: 'share', label: '分享链接…', run: () => GB.shareFile(e.path, e.name, e.size) });
   }
@@ -888,7 +951,7 @@ function showProperties(e) {
   const d = sheet({
     title: '属性',
     body: `<div class="prop-head">
-        ${img ? `<img class="insp-thumb" id="pr-img" src="/api/drive/preview?path=${encodeURIComponent(e.path)}" alt="${esc(e.name)}">` : `<div class="big">${entryIcon(e, 84)}</div>`}
+        ${img ? `<img class="insp-thumb" id="pr-img" src="${esc(previewUrl(e))}" alt="${esc(e.name)}">` : `<div class="big">${entryIcon(e, 84)}</div>`}
         <h3>${esc(e.label || e.name)}</h3>
         <div class="kind">${kind}</div>
       </div>
@@ -910,13 +973,13 @@ function showProperties(e) {
     foot: `<button class="btn gray" data-close>关闭</button>`,
   });
   const im = $('#pr-img', d.el);
-  if (im) im.onclick = () => { d.close(); GB.previewImg(e.path, e.name, e.size); };
+  if (im) im.onclick = () => { d.close(); GB.previewImg(e.path, e.name, e.size, e.mtime); };
   $$('[data-a]', d.el).forEach(b => b.onclick = () => {
     const a = b.dataset.a;
     d.close();
     ({
       open: () => openEntry(e),
-      preview: () => GB.previewImg(e.path, e.name, e.size),
+      preview: () => GB.previewImg(e.path, e.name, e.size, e.mtime),
       share: () => GB.shareFile(e.path, e.name, e.size),
       move: () => openFolderPicker(e, 'move'),
       copy: () => openFolderPicker(e, 'copy'),
@@ -1041,10 +1104,10 @@ function drawExtra() {
   const s = S.storage;
   if (!s || !s.configured || DV.path || !(s.jobs || []).length) { box.innerHTML = ''; return; }
   const max = Math.max(...s.jobs.map(j => j.bytes), 1);
-  const colorOf = (jobKey) => { const top = jobKey.split('/')[0]; const i = s.agents.findIndex(a => a.key === top); return PAL[(i < 0 ? 7 : i) % PAL.length]; };
+  const colorOf = (j) => { const i = s.agents.findIndex(a => a.key === j.group); return PAL[(i < 0 ? 7 : i) % PAL.length]; };
   box.innerHTML = `<div class="grid g2" style="margin-top:0">
     <div><div class="sec-t"><h2>按任务占用</h2><span class="aside">${s.snapshots} 个快照 · ${s.files} 个文件</span></div>
-      <div class="list">${s.jobs.slice(0, 8).map(j => `<div class="usage-row"><span class="dot" style="background:${colorOf(j.key)}"></span><div style="width:34%;min-width:0"><div class="ell" style="font-weight:500;font-size:var(--fs-base)">${esc(j.name)}</div><div class="xs faint">${j.files} 个文件</div></div><div class="ub"><i style="width:${j.bytes / max * 100}%;background:${colorOf(j.key)}"></i></div><span class="small num" style="width:70px;text-align:right">${bytes(j.bytes)}</span></div>`).join('')}</div></div>
+      <div class="list">${s.jobs.slice(0, 8).map(j => `<div class="usage-row"><span class="dot" style="background:${colorOf(j)}"></span><div style="width:34%;min-width:0"><div class="ell" style="font-weight:500;font-size:var(--fs-base)">${esc(j.name)}</div><div class="xs faint">${j.files} 个文件</div></div><div class="ub"><i style="width:${j.bytes / max * 100}%;background:${colorOf(j)}"></i></div><span class="small num" style="width:70px;text-align:right">${bytes(j.bytes)}</span></div>`).join('')}</div></div>
     <div><div class="sec-t"><h2>最大的快照</h2>${s.trashed ? `<span class="aside">回收站 ${bytes(s.trashed)}</span>` : ''}</div>
       <div class="list">${s.largest.map(f => `<div class="li go" data-lp="${esc(f.path)}"><div class="lead-ic">${DOC(f.name, 26)}</div><div class="grow"><div class="t ell" style="font-size:var(--fs-base)">${esc(f.name)}</div><div class="s">${fmt(f.mtime)}</div></div><span class="small num">${bytes(f.size)}</span></div>`).join('')}</div></div>
   </div>`;
@@ -1132,7 +1195,7 @@ async function pageAgents(el) {
     if (silent && sig === lastSig) return;
     lastSig = sig;
     el.innerHTML = `<div class="page${silent ? ' no-anim' : ''}">
-      <div class="ph"><div><h1>服务器</h1><div class="sub">${agents.length ? `${agents.filter(a => a.online).length} 台在线，共 ${agents.length} 台 · ` : ''}Agent 主动连接面板，无需开放端口</div></div>
+      <div class="ph"><div><h1>服务器</h1><div class="sub">${agents.length ? `${agents.filter(a => a.online).length} 台在线，共 ${agents.length} 台 · ` : ''}Agent 主动连接面板，无需开放端口</div>${agents.some(a => a.version && a.version !== S.me.version) ? `<div class="small" style="color:var(--orange);margin-top:6px">${agents.filter(a => a.version && a.version !== S.me.version).map(a => esc(a.name)).join('、')} 的 Agent 不是最新版本，请在这些服务器上重新运行安装命令</div>` : ''}</div>
         <div class="acts"><button class="btn pri" onclick="GB.addAgent()">${icon('plus', 15, '', 2.2)}添加服务器</button></div></div>
       ${agents.length ? `<div class="list">${agents.map(a => `<div class="li go ind" onclick="GB.go('#/agents/${a.id}')" style="min-height:66px">${avatar(a.name)}
           <div class="grow"><div class="t ell">${esc(a.name)}</div><div class="s ell">${esc(a.hostname || '尚未连接')}${a.os ? ' · ' + esc(shortOS(a.os)) : ''}</div></div>
@@ -1684,6 +1747,7 @@ async function pageSettings(el) {
     { title: '安全与系统', items: [
       ['enc', '数据加密', 'lock', 'gray', s.has_enc_password],
       ['notify', '告警通知', 'bell', 'red', !!(s.tg_token || s.webhook)],
+      ['ha', '高可用', 'server', 'blue', !!s.cluster],
       ['panel', '面板地址', 'globe', 'green', !!s.public_url],
       ['security', '管理员密码', 'key', 'orange', false],
     ] },
@@ -1735,6 +1799,10 @@ async function pageSettings(el) {
             <div id="at"></div>
             <div class="row"><button class="btn pri" id="a-save">保存</button><button class="btn" id="a-test">测试</button></div>
           </div>
+        </section>
+        <section class="set-sec" id="s-ha">
+          <h2>高可用 ${s.cluster ? '<span class="pill green">已启用</span>' : ''}</h2>
+          <div class="card pad stack" id="ha"><span class="spin"></span></div>
         </section>
         <section class="set-sec" id="s-enc">
           <h2>数据加密 ${s.has_enc_password ? '<span class="pill green">已开启</span>' : ''}</h2>
@@ -1914,6 +1982,8 @@ async function pageSettings(el) {
     const body = { enc_password: a }; if ($('#e0')) body.enc_password_old = $('#e0').value;
     try { await busy(e.currentTarget, () => api('PUT', '/api/settings', body)); toast('加密密码已保存'); pageSettings(el); } catch (err) { toast(err.message, 'error'); }
   };
+  drawCluster();
+  if (s.cluster) setRefresh(() => { if (!layers.length) drawCluster(); }, 5000, el);
   const nBody = () => ({ tg_token: $('#tg-t').value, tg_chat: $('#tg-c').value, webhook: $('#wh').value, notify_success: $('#n-ok').checked, notify_offline: $('#n-off').checked });
   $('#n-save').onclick = async (e) => { try { await busy(e.currentTarget, () => api('PUT', '/api/settings', nBody())); toast('已保存'); } catch (err) { toast(err.message, 'error'); } };
   $('#n-test').onclick = async (e) => { try { await api('PUT', '/api/settings', nBody()); await busy(e.currentTarget, () => api('POST', '/api/settings/test-notify')); toast('测试消息已发送'); } catch (err) { toast(err.message, 'error'); } };
@@ -1922,8 +1992,47 @@ async function pageSettings(el) {
     const a = $('#pw1').value;
     if (a.length < 8) return toast('新密码至少 8 位', 'error');
     if (a !== $('#pw2').value) return toast('两次输入不一致', 'error');
-    try { await busy(e.currentTarget, () => api('POST', '/api/settings/password', { old: $('#pw0').value, new: a })); toast('密码已修改'); ['#pw0', '#pw1', '#pw2'].forEach(q => $(q).value = ''); } catch (err) { toast(err.message, 'error'); }
+    try { await busy(e.currentTarget, () => api('POST', '/api/settings/password', { old: $('#pw0').value, new: a })); toast('密码已修改，其他设备需要重新登录'); ['#pw0', '#pw1', '#pw2'].forEach(q => $(q).value = ''); } catch (err) { toast(err.message, 'error'); }
   };
+}
+async function drawCluster() {
+  const box = $('#ha'); if (!box) return;
+  let c;
+  try { c = await GET('/api/cluster/status'); } catch (e) { box.innerHTML = `<div class="note err">${ficon('alert', 16)}<div>${esc(e.message)}</div></div>`; return; }
+  if (!box.isConnected) return;
+  if (!c.enabled) return drawClusterSetup(box);
+  const ver = c.nodes.find(n => n.self).version;
+  const state = (n) => n.active ? '<span class="pill green">主面板</span>' : n.online ? '<span class="pill blue">备用</span>' : '<span class="pill red">离线</span>';
+  const sub = (n) => !n.online ? esc(n.error) : n.active ? '负责调度和所有操作' : (n.synced < 0 ? '还没有同步过' : n.synced < 15 ? '数据已同步' : `上次同步在 ${n.synced} 秒前`) + (n.version !== ver ? ` · 版本 ${esc(n.version)} 与主面板不同，请更新` : '');
+  box.innerHTML = `<div class="small muted">主面板失联约 1 分钟后，备用面板自动接管，各服务器的 Agent 会自动改连。打开任何一台的地址都能使用。</div>
+    <div class="list" style="box-shadow:0 0 0 .5px var(--sep-2)">${c.nodes.map(n => `<div class="li"><span class="dot ${n.online ? 'on' : 'off'}"></span><div class="grow" style="min-width:0"><div class="t ell mono" style="font-size:var(--fs-sm)">${esc(n.url)}</div><div class="s">${sub(n)}</div></div><div class="end">${state(n)}${!n.active && n.online && n.synced >= 0 ? `<button class="btn sm" data-ho="${esc(n.url)}">设为主面板</button>` : ''}</div></div>`).join('')}</div>
+    <div class="row"><button class="btn" id="ha-r">${icon('refresh', 14)}刷新</button></div>`;
+  $('#ha-r').onclick = (e) => busy(e.currentTarget, drawCluster);
+  $$('[data-ho]', box).forEach(b => b.onclick = async () => {
+    if (!await confirmDlg({ title: '切换主面板？', body: `<span class="mono">${esc(b.dataset.ho)}</span> 会成为主面板，当前主面板转为备用。正在运行的备份不受影响。`, ok: '切换' })) return;
+    try { await busy(b, () => api('POST', '/api/cluster/handover', { url: b.dataset.ho })); toast('已切换'); setTimeout(drawCluster, 4000); }
+    catch (e) { toast(e.message, 'error'); }
+  });
+}
+function drawClusterSetup(box) {
+  const secret = [...crypto.getRandomValues(new Uint8Array(24))].map(x => x.toString(16).padStart(2, '0')).join('');
+  box.innerHTML = `<div class="small muted">在另一台 VPS 上再装一个面板作备用。它会持续同步这里的数据，这台出故障时自动接管。</div>
+    <div class="f2"><div class="field"><label>这台面板的地址</label><input class="inp mono" id="ha-a" value="${esc(location.origin)}"></div>
+      <div class="field"><label>备用面板的地址</label><input class="inp mono" id="ha-b" placeholder="https://backup2.example.com 或 http://IP:28473"></div></div>
+    <div class="help">填两台 VPS 各自的地址，互相之间和所有服务器都要能访问到。如果用 http，请只在内网或 WireGuard / Tailscale 里使用。</div>
+    <div id="ha-o"></div>`;
+  const draw = () => {
+    const [a, b] = ['#ha-a', '#ha-b'].map(q => $(q).value.trim().replace(/\/+$/, ''));
+    const ok = (u) => /^https?:\/\/[\w.\-\[\]:]+$/.test(u);
+    if (!ok(a) || !ok(b) || a === b) { $('#ha-o').innerHTML = ''; return; }
+    const cmd = (role, me, peer) => { const port = new URL(me).protocol === 'http:' && role === 'standby' ? ` --port ${new URL(me).port || 80}` : ''; return `curl -fsSL https://raw.githubusercontent.com/zijin-c/gdrive-backup/main/deploy.sh | sudo bash -s -- --role ${role} --node-url ${me} --peers ${peer} --cluster-secret ${secret}${port}`; };
+    const block = (t, c, i) => `<div class="field"><label>${t}</label><div class="code">${esc(c)}<button class="iconbtn cp" data-cp="${i}" title="复制">${icon('copy', 15)}</button></div></div>`;
+    const cmds = [cmd('primary', a, b), cmd('standby', b, a)];
+    $('#ha-o').innerHTML = `<div class="stack">${block('1. 在这台 VPS 上运行（保留现有数据，面板会重启）', cmds[0], 0)}${block('2. 在备用 VPS 上运行', cmds[1], 1)}
+      <div class="note warn">${ficon('alert', 16)}<div>命令里的集群密钥能读取面板的全部数据，请不要公开。面板不在 /opt/gbackup 时，在第一条命令后加 <code>--dir 目录</code>。</div></div></div>`;
+    $$('[data-cp]', box).forEach(x => x.onclick = () => copyText(cmds[+x.dataset.cp]));
+  };
+  $('#ha-a').oninput = $('#ha-b').oninput = draw;
 }
 function saDrop() { return `<div class="drop" id="sa-drop">${icon('upload', 28)}<b>拖入服务账号 JSON 密钥</b><span class="small">或点击选择 · 只保存在你的面板服务器上</span><input type="file" id="sa-f" accept=".json,application/json" hidden></div>`; }
 function saCard(email, sub, canChange) { return `<div class="list" style="box-shadow:0 0 0 .5px var(--sep-2)"><div class="li"><span class="sq-ic" style="background:var(--green)">${ficon('key', 15)}</span><div class="grow"><div class="t ell" style="font-size:var(--fs-base)">${esc(email)}</div><div class="s">${esc(sub)}</div></div><button class="btn sm" id="sa-cp">复制邮箱</button>${canChange ? '<button class="btn sm" id="sa-ch">更换</button>' : ''}</div></div>`; }

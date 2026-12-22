@@ -9,6 +9,11 @@
 #   --url https://...     预设面板对外地址（GB_PUBLIC_URL）
 #   --dir /opt/gbackup    安装目录（默认 /opt/gbackup）
 #   --cn                  国内 VPS 使用 goproxy.cn 加速 Go 构建
+# 高可用（多台面板，在「设置 → 高可用」里可以生成命令；已有的面板也可以直接加这些参数重新运行）:
+#   --role primary        primary = 现有主面板，standby = 备用面板
+#   --node-url https://a  这台面板自己的地址，其他面板和服务器要能访问
+#   --peers https://b     其他面板的地址，多个用逗号分隔
+#   --cluster-secret xxx  集群密钥（至少 16 位，所有面板一致）
 set -euo pipefail
 
 REPO="https://github.com/zijin-c/gdrive-backup.git"
@@ -18,6 +23,10 @@ BIND=""
 PASSWORD=""
 PUBLIC_URL=""
 USE_CN=0
+ROLE=""
+NODE_URL=""
+PEERS=""
+SECRET=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,6 +36,10 @@ while [[ $# -gt 0 ]]; do
     --url)      PUBLIC_URL="$2"; shift 2 ;;
     --dir)      DIR="$2"; shift 2 ;;
     --cn)       USE_CN=1; shift ;;
+    --role)     ROLE="$2"; shift 2 ;;
+    --node-url) NODE_URL="$2"; shift 2 ;;
+    --peers)    PEERS="$2"; shift 2 ;;
+    --cluster-secret) SECRET="$2"; shift 2 ;;
     *) echo "未知参数: $1"; exit 1 ;;
   esac
 done
@@ -34,6 +47,11 @@ done
 c_ok()  { printf '\033[32m✔\033[0m %s\n' "$*"; }
 c_inf() { printf '\033[36m➜\033[0m %s\n' "$*"; }
 c_err() { printf '\033[31m✖\033[0m %s\n' "$*" >&2; }
+
+if [[ -n "$ROLE$NODE_URL$PEERS$SECRET" ]]; then
+  [[ "$ROLE" == primary || "$ROLE" == standby ]] || { c_err "--role 只能是 primary 或 standby"; exit 1; }
+  [[ -n "$NODE_URL" && -n "$PEERS" && ${#SECRET} -ge 16 ]] || { c_err "高可用需要同时提供 --node-url、--peers 和至少 16 位的 --cluster-secret"; exit 1; }
+fi
 
 [[ $EUID -eq 0 ]] || { c_err "请用 root 运行（加 sudo）"; exit 1; }
 
@@ -111,6 +129,25 @@ else
   c_ok "检测到已有 .env，保留原配置（端口: ${PORT_BIND}）"
 fi
 
+set_env() { # 覆盖或追加一项
+  local tmp
+  tmp="$(mktemp)"
+  grep -v "^$1=" .env > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  cat "$tmp" > .env
+  rm -f "$tmp"
+}
+if [[ -n "$ROLE" ]]; then
+  if [[ "$ROLE" == primary && ! -f data/state.json ]]; then
+    c_err "$DIR 里没有现有面板的数据。如果面板装在别的目录，请加 --dir；全新安装请先不带高可用参数部署主面板"; exit 1
+  fi
+  set_env GB_CLUSTER_ROLE "$ROLE"
+  set_env GB_NODE_URL "$NODE_URL"
+  set_env GB_PEERS "$PEERS"
+  set_env GB_CLUSTER_SECRET "$SECRET"
+  c_ok "已写入高可用配置（${ROLE}）"
+fi
+
 # 4. 构建并启动
 c_inf "构建并启动容器（首次编译约 1~2 分钟）"
 if [[ "$USE_CN" -eq 1 ]]; then
@@ -133,7 +170,11 @@ elif [[ "$PORT_BIND" == 127.0.0.1:* ]]; then
 else
   echo "  │ 访问地址：http://${IP}:${PORT_NUM}"
 fi
-echo "  │ 初始密码：${PASSWORD}"
+if [[ "$ROLE" == standby ]]; then
+  echo "  │ 登录密码：与主面板相同（同步后生效）"
+else
+  echo "  │ 初始密码：${PASSWORD}"
+fi
 echo "  │ 数据目录：${DIR}/data"
 echo "  │ 查看日志：cd ${DIR} && docker compose logs -f"
 echo "  └────────────────────────────────────────────────"

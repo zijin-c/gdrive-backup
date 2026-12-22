@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 // DriveConf tells rclone where to put data and how to authenticate.
 // Remote is an rclone path such as ":drive,team_drive=XXXX:GBackup".
@@ -33,6 +33,10 @@ type JobSpec struct {
 	PostCmd     string   `json:"post_cmd"`
 	BwLimit     string   `json:"bwlimit"`
 	LowResource bool     `json:"low_resource,omitempty"`
+
+	// PrunePrefixes lists the snapshot name prefixes (current and former job names) that belong
+	// to this job. Filled in by the server when a run is dispatched; pruning ignores other files.
+	PrunePrefixes []string `json:"prune_prefixes,omitempty"`
 }
 
 // Task is handed from server to agent through the poll endpoint.
@@ -62,6 +66,29 @@ type Hello struct {
 	Kernel   string   `json:"kernel"`
 	DiskFree int64    `json:"disk_free"`
 	DiskSize int64    `json:"disk_size"`
+	Instance string   `json:"instance,omitempty"` // random per process, so the server can tell a restart from a periodic hello
+
+	// What this process is running and what it recently finished. Lets a panel that just took over
+	// catch up on anything the previous one was told but did not get to replicate.
+	Active []string          `json:"active,omitempty"`
+	Done   map[string]Finish `json:"done,omitempty"`
+}
+
+type HelloReply struct {
+	ServerVersion string   `json:"server_version"`
+	Servers       []string `json:"servers,omitempty"` // all panels of the cluster
+}
+
+// NodeProbe is sent by agents to every panel of a cluster. Standby panels use it to find out
+// whether the active one is really down or just unreachable from where they are.
+type NodeProbe struct {
+	SeesActive bool `json:"sees_active"`
+}
+
+type NodeInfo struct {
+	URL    string `json:"url"`
+	Active bool   `json:"active"`
+	Term   int64  `json:"term"`
 }
 
 type LogPush struct {
@@ -103,6 +130,17 @@ func Slug(s string) string {
 		return "backup"
 	}
 	return s
+}
+
+var snapRe = regexp.MustCompile(`^(.+)-(\d{8}-\d{6})\.tar(\.zst|\.gz)?(\.enc)?$`)
+
+// ParseSnapshot splits a snapshot file name into its job-name prefix and its sortable timestamp.
+func ParseSnapshot(name string) (prefix, stamp string, ok bool) {
+	m := snapRe.FindStringSubmatch(name)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
 }
 
 // JoinRemote appends a path to an rclone remote.

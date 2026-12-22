@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -90,6 +92,56 @@ func rcloneRun(ctx context.Context, dc *proto.DriveConf, args ...string) ([]byte
 	return out.Bytes(), nil
 }
 
+// streamFile sends a Drive file as the response body. When rclone fails halfway the connection is
+// cut, so the browser reports a broken download instead of saving a truncated backup as complete.
+func (s *Server) streamFile(w http.ResponseWriter, r *http.Request, dc *proto.DriveConf, rel string) {
+	cmd := rcloneCmd(r.Context(), dc, "cat", proto.JoinRemote(dc.Remote, rel))
+	out := &countingWriter{w: w}
+	var errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = out, &errb
+	err := cmd.Run()
+	if err == nil {
+		return
+	}
+	if out.n > 0 {
+		panic(http.ErrAbortHandler)
+	}
+	for _, h := range []string{"Content-Disposition", "Cache-Control", "Content-Security-Policy"} {
+		w.Header().Del(h)
+	}
+	msg := strings.TrimSpace(errb.String())
+	if msg == "" {
+		msg = err.Error()
+	}
+	writeErr(w, 502, truncTailUTF8(msg, 400))
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// uploadBody feeds an upload into rclone. If the source breaks off, rclone is killed before it sees
+// the end of its input; otherwise it would store the partial file as if it were complete.
+type uploadBody struct {
+	r   io.Reader
+	cmd *exec.Cmd
+}
+
+func (u *uploadBody) Read(p []byte) (int, error) {
+	n, err := u.r.Read(p)
+	if err != nil && err != io.EOF {
+		u.cmd.Process.Kill()
+	}
+	return n, err
+}
+
 func truncTailUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
@@ -146,14 +198,14 @@ func (s *Server) listSnapshots(ctx context.Context, folder string) ([]Snapshot, 
 		}
 		snaps = append(snaps, Snapshot{Name: it.Name, Size: it.Size, ModTime: it.ModTime, Encrypted: strings.HasSuffix(it.Name, ".enc")})
 	}
-	// names embed a sortable timestamp; newest first
-	for i := 0; i < len(snaps); i++ {
-		for j := i + 1; j < len(snaps); j++ {
-			if snaps[j].Name > snaps[i].Name {
-				snaps[i], snaps[j] = snaps[j], snaps[i]
-			}
+	// newest first, by the timestamp in the name (the job may have been renamed)
+	stamp := func(sn Snapshot) string {
+		if _, t, ok := proto.ParseSnapshot(sn.Name); ok {
+			return t
 		}
+		return sn.ModTime.Local().Format("20060102-150405")
 	}
+	sort.SliceStable(snaps, func(i, j int) bool { return stamp(snaps[i]) > stamp(snaps[j]) })
 	return snaps, nil
 }
 
@@ -167,20 +219,6 @@ func (s *Server) deleteSnapshot(ctx context.Context, folder, name string) error 
 		return err
 	}
 	rcloneRun(ctx, dc, "deletefile", p+".sha256")
-	return nil
-}
-
-func (s *Server) streamSnapshot(ctx context.Context, folder, name string, w io.Writer) error {
-	dc, err := s.driveConf()
-	if err != nil {
-		return err
-	}
-	cmd := rcloneCmd(ctx, dc, "cat", proto.JoinRemote(dc.Remote, folder, name))
-	var errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = w, &errb
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%v: %s", err, errb.String())
-	}
 	return nil
 }
 

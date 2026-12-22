@@ -642,12 +642,14 @@ func (s *Server) handleDownloadSnapshot(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 404, "快照不存在")
 		return
 	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
-	if err := s.streamSnapshot(r.Context(), folder, name, w); err != nil {
-		// headers may already be sent; best effort
-		http.Error(w, err.Error(), 502)
-	}
+	s.streamFile(w, r, dc, path.Join(folder, name))
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
@@ -752,6 +754,7 @@ type settingsView struct {
 	AIModel       string `json:"ai_model"`
 	AIReady       bool   `json:"ai_ready"`
 	TrashDays     int    `json:"trash_days"`
+	Cluster       bool   `json:"cluster"`
 }
 
 func saInfo(js string) (email, project string) {
@@ -778,7 +781,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		TGToken: tok, TGChat: c.TGChat, Webhook: c.Webhook, NotifySuccess: c.NotifySuccess,
 		NotifyOffline: c.NotifyOffline, PublicURL: c.PublicURL, DevRemote: env("GB_DEV_REMOTE", ""),
 		AIProvider: c.AIProvider, AIBaseURL: c.AIBaseURL, AIKey: mask(c.AIKey), AIModel: c.AIModel, AIReady: c.AIKey != "",
-		TrashDays: s.trashDaysLocked(),
+		TrashDays: c.TrashDays, Cluster: s.cluster != nil,
 	})
 }
 
@@ -969,6 +972,13 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.st.S.Settings.PasswordHash = hashPassword(req.New)
+	// sign out every other browser
+	c, _ := r.Cookie("gb_session")
+	for tok := range s.st.S.Sessions {
+		if c == nil || tok != c.Value {
+			delete(s.st.S.Sessions, tok)
+		}
+	}
 	s.st.Save()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

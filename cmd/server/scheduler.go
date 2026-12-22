@@ -63,6 +63,9 @@ func (s *Server) scheduler() {
 }
 
 func (s *Server) schedTick() {
+	if !s.active() {
+		return
+	}
 	now := time.Now()
 	var wake []string
 	var offline []string
@@ -89,8 +92,8 @@ func (s *Server) schedTick() {
 	// stale runs: queued > 24h (agent never came back) or running > 24h
 	for _, r := range s.st.S.Runs {
 		if (r.Status == "queued" && now.Sub(r.Created) > 24*time.Hour) ||
-			(r.Status == "running" && now.Sub(r.Started) > 24*time.Hour) {
-			r.Status, r.Error, r.Finished = "failed", "超时：服务器长时间未响应", now
+			(r.Status == "running" && now.Sub(r.Started) > 24*time.Hour && now.Sub(r.lastSeen) > time.Hour) {
+			s.failRunLocked(r, "超时：服务器长时间未响应")
 			changed = true
 		}
 	}

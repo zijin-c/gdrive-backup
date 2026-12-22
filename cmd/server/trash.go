@@ -36,6 +36,22 @@ func imageContentType(name string) string {
 	return ""
 }
 
+// setImageHeaders also stops scripts inside an SVG from running with the panel's origin.
+func setImageHeaders(w http.ResponseWriter, contentType string) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+}
+
+// purgeTrash deletes a trash folder for good; one that is already gone counts as deleted.
+func purgeTrash(ctx context.Context, dc *proto.DriveConf, parts ...string) error {
+	_, err := rcloneRun(ctx, dc, "purge", proto.JoinRemote(dc.Remote, append([]string{trashFolder}, parts...)...))
+	if err != nil && strings.Contains(err.Error(), "directory not found") {
+		return nil
+	}
+	return err
+}
+
 func (s *Server) trashDaysLocked() int {
 	if s.st.S.Settings.TrashDays > 0 {
 		return s.st.S.Settings.TrashDays
@@ -130,7 +146,10 @@ func (s *Server) handleDeleteTrash(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	rcloneRun(ctx, dc, "purge", proto.JoinRemote(dc.Remote, trashFolder, item.ID))
+	if err := purgeTrash(ctx, dc, item.ID); err != nil {
+		writeErr(w, 400, "删除失败："+err.Error())
+		return
+	}
 
 	s.st.mu.Lock()
 	kept := s.st.S.Trash[:0]
@@ -154,7 +173,10 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	rcloneRun(ctx, dc, "purge", proto.JoinRemote(dc.Remote, trashFolder))
+	if err := purgeTrash(ctx, dc); err != nil {
+		writeErr(w, 400, "清空失败："+err.Error())
+		return
+	}
 
 	s.st.mu.Lock()
 	s.st.S.Trash = nil
@@ -197,9 +219,9 @@ func (s *Server) purgeExpiredTrash() {
 	done := map[string]bool{}
 	for _, it := range expired {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		_, err := rcloneRun(ctx, dc, "purge", proto.JoinRemote(dc.Remote, trashFolder, it.ID))
+		err := purgeTrash(ctx, dc, it.ID)
 		cancel()
-		if err != nil && !strings.Contains(err.Error(), "directory not found") {
+		if err != nil {
 			log.Printf("trash purge %s: %v", it.ID, err)
 			continue
 		}

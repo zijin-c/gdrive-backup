@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -369,6 +370,35 @@ func dumpDatabases(ctx context.Context, job *proto.JobSpec, dir string, lg *RunL
 	return nil
 }
 
+// separateMounts lists disk-backed mount points that "tar --one-file-system /" skips and that the
+// job neither includes nor excludes explicitly.
+func separateMounts(mounts string, sources, excludes []string) []string {
+	covered := append([]string{"/mnt", "/media", "/run", "/tmp", "/proc", "/sys", "/dev"}, excludes...)
+	for _, s := range sources {
+		if s != "/" {
+			covered = append(covered, s)
+		}
+	}
+	var out []string
+next:
+	for _, line := range strings.Split(mounts, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] == "/" || slices.Contains(out, f[1]) {
+			continue
+		}
+		if f[2] == "squashfs" || !(strings.HasPrefix(f[0], "/dev/") || f[2] == "zfs") {
+			continue
+		}
+		for _, c := range covered {
+			if c = strings.TrimRight(c, "/"); c != "" && (f[1] == c || strings.HasPrefix(f[1], c+"/")) {
+				continue next
+			}
+		}
+		out = append(out, f[1])
+	}
+	return out
+}
+
 func runBackup(t proto.Task, lg *RunLog) (string, int64, error) {
 	job, dc := t.Job, t.Drive
 	if job == nil || dc == nil {
@@ -449,6 +479,13 @@ func runBackup(t proto.Task, lg *RunLog) (string, int64, error) {
 		// Always safeguard virtual/runtime filesystems and our own temp dir on rootfs snapshots.
 		for _, sysEx := range []string{"/proc", "/sys", "/dev", "/run", "/tmp", "/mnt", "/media", "/lost+found", tmp} {
 			addEx(sysEx)
+		}
+	}
+	if hasRoot {
+		if b, err := os.ReadFile("/proc/self/mounts"); err == nil {
+			if m := separateMounts(string(b), sources, job.Excludes); len(m) > 0 {
+				lg.Printf("⚠ 整机快照只包含根分区，以下独立分区没有备份：%s。需要的话请把它们加到备份路径", strings.Join(m, " "))
+			}
 		}
 	}
 	args = append(args, sources...)
@@ -540,7 +577,7 @@ func runBackup(t proto.Task, lg *RunLog) (string, int64, error) {
 	}
 
 	lg.Phase("prune")
-	if err := prune(dc, job, lg); err != nil {
+	if err := prune(dc, job, name, lg); err != nil {
 		lg.Printf("⚠ 清理旧备份失败：%v", err)
 	}
 
@@ -554,7 +591,43 @@ func runBackup(t proto.Task, lg *RunLog) (string, int64, error) {
 	return name, size, nil
 }
 
-func prune(dc *proto.DriveConf, job *proto.JobSpec, lg *RunLog) error {
+// snapshotsToPrune picks the snapshots of this job beyond the newest KeepLast. Order comes from the
+// timestamp, not the whole name, so renaming a job is safe; files of other jobs are never returned,
+// and neither is current, the snapshot that was just uploaded.
+func snapshotsToPrune(job *proto.JobSpec, current string, names []string) []string {
+	if job.KeepLast <= 0 {
+		return nil
+	}
+	mine := map[string]bool{}
+	for _, p := range job.PrunePrefixes {
+		mine[p] = true
+	}
+	if len(mine) == 0 { // older panel
+		mine[proto.Slug(job.Name)] = true
+	}
+	type snap struct{ name, stamp string }
+	var snaps []snap
+	for _, n := range names {
+		if prefix, stamp, ok := proto.ParseSnapshot(n); ok && mine[prefix] {
+			snaps = append(snaps, snap{n, stamp})
+		}
+	}
+	sort.Slice(snaps, func(i, j int) bool {
+		if snaps[i].stamp != snaps[j].stamp {
+			return snaps[i].stamp > snaps[j].stamp
+		}
+		return snaps[i].name > snaps[j].name
+	})
+	var drop []string
+	for i, s := range snaps {
+		if i >= job.KeepLast && s.name != current {
+			drop = append(drop, s.name)
+		}
+	}
+	return drop
+}
+
+func prune(dc *proto.DriveConf, job *proto.JobSpec, current string, lg *RunLog) error {
 	if job.KeepLast <= 0 {
 		return nil
 	}
@@ -566,17 +639,11 @@ func prune(dc *proto.DriveConf, job *proto.JobSpec, lg *RunLog) error {
 	if err := json.Unmarshal(out, &items); err != nil {
 		return err
 	}
-	var snaps []string
+	names := make([]string, 0, len(items))
 	for _, it := range items {
-		if strings.Contains(it.Name, ".tar") && !strings.HasSuffix(it.Name, ".sha256") {
-			snaps = append(snaps, it.Name)
-		}
+		names = append(names, it.Name)
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(snaps)))
-	if len(snaps) <= job.KeepLast {
-		return nil
-	}
-	for _, n := range snaps[job.KeepLast:] {
+	for _, n := range snapshotsToPrune(job, current, names) {
 		p := proto.JoinRemote(dc.Remote, job.Folder, n)
 		if err := rclone(dc, "deletefile", p).Run(); err != nil {
 			lg.Printf("⚠ 删除 %s 失败", n)
