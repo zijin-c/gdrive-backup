@@ -160,3 +160,13 @@ func TestStorageByServer(t *testing.T) {
 		t.Errorf("folder sizes: %v", info.dirs)
 	}
 }
+
+func TestCleanDrivePath(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "/": "", "a/b/": "a/b", "v1..v2/x": "v1..v2/x", "../../etc": "etc", "a/../../b": "b", `a\..\..\b`: "b", "..": "",
+	} {
+		if got, err := cleanDrivePath(in); err != nil || got != want {
+			t.Errorf("%q: got %q, %v, want %q", in, got, err, want)
+		}
+	}
+}

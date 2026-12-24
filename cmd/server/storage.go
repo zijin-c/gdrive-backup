@@ -326,7 +326,8 @@ func cleanDrivePath(p string) (string, error) {
 	if p == "." {
 		p = ""
 	}
-	if strings.Contains(p, "..") {
+	// Clean on a rooted path already resolved every ".."; names like "v1..v2" are fine.
+	if p == ".." || strings.HasPrefix(p, "../") {
 		return "", errors.New("非法路径")
 	}
 	return p, nil

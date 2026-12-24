@@ -601,6 +601,194 @@ function uploadName(f, used) {
   return name;
 }
 
+// ---------- uploads ----------
+// The running upload lives outside the page, so its progress survives browsing to other folders.
+let UP = null;
+const UP_CHUNK = 50 * 1024 * 1024;
+const joinPath = (...parts) => parts.filter(Boolean).join('/');
+window.addEventListener('beforeunload', (e) => { if (UP) e.preventDefault(); });
+
+function drawUpbar() {
+  const bar = $('#dv-upbar'); if (!bar) return;
+  if (!UP) { bar.innerHTML = ''; return; }
+  bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600" id="up-t"></div><div class="xs muted ell" id="up-m"></div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right"></span><button class="iconbtn sm" id="up-x" title="取消上传" aria-label="取消上传">${icon('x', 14, '', 2.2)}</button></div>`;
+  $('#up-x').onclick = () => { if (!UP) return; UP.cancelled = true; UP.xhrs.forEach(x => x.abort()); drawUpProgress(); };
+  drawUpProgress();
+}
+function drawUpProgress() {
+  const t = $('#up-t'); if (!t || !UP) return;
+  let live = 0;
+  UP.live.forEach(n => live += n);
+  const sent = UP.sent + live, pct = UP.total > 0 ? Math.min(99, Math.round(sent / UP.total * 100)) : 0;
+  t.textContent = UP.cancelled ? '正在取消…' : UP.preparing ? '正在创建文件夹…' : `正在上传 (${Math.min(UP.finished + 1, UP.count)}/${UP.count})：${UP.current}`;
+  $('#up-m').textContent = `${bytes(sent)} / ${bytes(UP.total)}${UP.failed.length ? ` · ${UP.failed.length} 个失败` : ''}`;
+  $('#up-p').style.width = pct + '%';
+  $('#up-pct').textContent = pct + '%';
+}
+
+// Read into memory before sending: camera apps may still rewrite or remove a fresh photo, which
+// would break the request halfway with nothing but a generic network error.
+async function readBlob(blob, folder) {
+  try { return new Blob([await blob.arrayBuffer()]); }
+  catch (e) { throw new Error(folder ? '读取失败，文件可能被占用、移动或删除了' : '读取失败，请先用相机拍好，再从相册选择上传'); }
+}
+function sendBlob(up, url, blob, onProg) {
+  return new Promise((resolve, reject) => {
+    if (up.cancelled) return reject(new Error('已取消'));
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProg(ev.loaded); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      if (xhr.status === 401) { up.stop = true; showLogin(); return reject(new Error('请先登录')); }
+      if (xhr.status === 413) return reject(new Error('分片超过网关请求大小限制'));
+      let msg = `上传失败（${xhr.status}）`;
+      try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
+      reject(new Error(msg));
+    };
+    xhr.onerror = () => reject(Object.assign(new Error('网络中断，上传失败'), { network: true }));
+    xhr.onabort = () => reject(new Error('已取消'));
+    xhr.onloadend = () => up.xhrs.delete(xhr);
+    up.xhrs.add(xhr);
+    xhr.send(blob);
+  });
+}
+// Connections often drop while the camera is in front; a whole-file upload is safe to repeat.
+async function sendWithRetry(up, ...args) {
+  for (let n = 0; ; n++) {
+    try { return await sendBlob(up, ...args); }
+    catch (e) { if (!e.network || n >= 2) throw e; await new Promise(r => setTimeout(r, 1000 * (n + 1))); }
+  }
+}
+async function sendItem(up, { file: f, dir, name }, folder, onProg) {
+  if (f.size <= UP_CHUNK) {
+    return sendWithRetry(up, `/api/drive/upload?path=${encodeURIComponent(dir)}&name=${encodeURIComponent(name)}`, await readBlob(f, folder), onProg);
+  }
+  const init = await api('POST', '/api/drive/upload/init', { path: dir, name });
+  const step = init.chunk_size || UP_CHUNK, url = `/api/drive/upload/${encodeURIComponent(init.id)}`;
+  try {
+    for (let off = 0; off < f.size; off += step) {
+      await sendBlob(up, url + '/chunk', await readBlob(f.slice(off, Math.min(f.size, off + step)), folder), (n) => onProg(off + n));
+    }
+    await api('POST', url + '/finish');
+  } catch (err) {
+    api('DELETE', url).catch(() => {});
+    throw err;
+  }
+}
+
+// items: [{file, dir, name}]; dirs: folders to create first. `folder` marks a folder upload.
+async function startUpload(items, { dir, dirs = [], folder = false, done }) {
+  if (!items.length && !dirs.length) return;
+  if (UP) return toast('已有上传正在进行，请等它完成', 'error');
+  const up = UP = { count: items.length, total: items.reduce((n, x) => n + x.file.size, 0), sent: 0, finished: 0, live: new Map(), xhrs: new Set(), failed: [], current: '', preparing: dirs.length > 0, cancelled: false, stop: false };
+  drawUpbar();
+  let ok = 0, streak = 0, fatal = '';
+  try {
+    // One at a time and before any file: Drive allows two folders with the same name, so parallel
+    // uploads that each create a missing parent would split the content between duplicates.
+    for (const d of dirs) {
+      if (up.cancelled) break;
+      const i = d.lastIndexOf('/');
+      await api('POST', '/api/drive/mkdir', { path: i < 0 ? '' : d.slice(0, i), name: d.slice(i + 1) });
+    }
+  } catch (e) { fatal = '创建文件夹失败：' + e.message; }
+  up.preparing = false;
+  const queue = fatal ? [] : [...items];
+  const worker = async () => {
+    while (queue.length && !up.cancelled && !up.stop) {
+      const it = queue.shift();
+      up.current = it.name;
+      up.live.set(it, 0);
+      drawUpProgress();
+      try {
+        await sendItem(up, it, folder, (n) => { up.live.set(it, Math.min(n, it.file.size)); drawUpProgress(); });
+        ok++; streak = 0;
+      } catch (err) {
+        if (!up.cancelled) {
+          up.failed.push({ ...it, error: err.message });
+          if (++streak >= 8) up.stop = true; // the connection or Drive is down: don't grind through the rest
+          if (!folder) toast(`${it.name}：${err.message}`, 'error');
+        }
+      }
+      up.live.delete(it);
+      up.sent += it.file.size;
+      up.finished++;
+      drawUpProgress();
+    }
+  };
+  // Every small file costs a round trip to Drive, so folders go a few files at a time.
+  await Promise.all(Array.from({ length: folder ? 3 : 1 }, worker));
+  if (!up.cancelled) queue.forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' }));
+  UP = null;
+  drawUpbar();
+  if (fatal) toast(fatal, 'error');
+  else if (up.cancelled) toast(`已取消，${ok} 个文件已经上传`, 'info');
+  else if (folder && up.failed.length) uploadFailures(up.failed, ok, { dir, folder, done });
+  else if (ok || !items.length) toast(!items.length ? '文件夹已创建' : ok === 1 ? '文件已上传' : `已上传 ${ok} 个文件`);
+  if (ok || dirs.length) {
+    const inside = (p) => p === dir || !dir || p.startsWith(dir + '/');
+    Object.keys(DV.cache).filter(inside).forEach(p => delete DV.cache[p]);
+    if (inside(DV.path)) loadDir(true);
+    loadStorage(true).then(() => done && done());
+  }
+}
+function uploadFailures(failed, ok, opts) {
+  const d = sheet({
+    title: `${failed.length} 个文件没有上传`, sub: `已成功上传 ${ok} 个`,
+    body: `<div style="max-height:320px;overflow:auto">${failed.slice(0, 200).map(x => `<div style="padding:7px 0"><div class="small" style="font-weight:600;word-break:break-all">${esc(joinPath(x.dir, x.name))}</div><div class="xs muted" style="word-break:break-word">${esc(x.error)}</div></div>`).join('')}${failed.length > 200 ? `<div class="xs muted">…另外 ${failed.length - 200} 个</div>` : ''}</div>`,
+    foot: '<button class="btn gray" data-close>关闭</button><button class="btn pri" id="uf-re">重试这些文件</button>',
+  });
+  $('#uf-re', d.el).onclick = () => { d.close(); startUpload(failed.map(({ file, dir, name }) => ({ file, dir, name })), opts); };
+}
+
+// Dropped folders only come as FileSystemEntry trees. Entries must be taken from the event
+// synchronously; walking them can wait. Paths are relative to the drop.
+async function walkEntries(entries) {
+  const out = { files: [], dirs: [], errors: 0 };
+  const walk = async (en, dir) => {
+    if (en.isFile) {
+      try { out.files.push({ file: await new Promise((y, n) => en.file(y, n)), dir }); } catch (e) { out.errors++; }
+      return;
+    }
+    const here = joinPath(dir, en.name), rd = en.createReader();
+    out.dirs.push(here);
+    try {
+      for (;;) { // returns at most 100 entries per call
+        const list = await new Promise((y, n) => rd.readEntries(y, n));
+        if (!list.length) break;
+        for (const c of list) await walk(c, here);
+      }
+    } catch (e) { out.errors++; }
+  };
+  for (const en of entries) await walk(en, '');
+  return out;
+}
+// Same shape from <input webkitdirectory>, which leaves out empty folders.
+function pickedFolder(fileList) {
+  const files = [...fileList].map(file => ({ file, dir: file.webkitRelativePath.split('/').slice(0, -1).join('/') }));
+  return { files, dirs: [...new Set(files.map(f => f.dir).filter(Boolean))], errors: 0 };
+}
+async function confirmFolderUpload({ files, dirs, errors }, dir, done) {
+  if (UP) return toast('已有上传正在进行，请等它完成', 'error');
+  if (!files.length && !dirs.length) return toast(errors ? '无法读取这个文件夹' : '没有可上传的文件', 'error');
+  const tops = [...new Set([...dirs.map(d => d.split('/')[0]), ...files.filter(f => !f.dir).map(f => f.file.name)])];
+  const have = new Set((DV.cache[dir]?.entries || []).map(e => e.name));
+  const clash = tops.filter(n => have.has(n));
+  const total = files.reduce((n, f) => n + f.file.size, 0);
+  const notes = [`共 ${files.length} 个文件，${bytes(total)}，上传到「${esc(joinPath(S.storage?.root || 'GBackup', dir))}」。`];
+  if (clash.length) notes.push(`<b>这里已经有「${esc(clash.slice(0, 3).join('」「'))}」${clash.length > 3 ? ` 等 ${clash.length} 项` : ''}</b>：内容会合并，同名文件会被覆盖，云端多出来的文件会保留。`);
+  if (files.length > 500) notes.push('文件较多，逐个上传会比较慢，压缩成一个 zip 再传会快很多。');
+  if (errors) notes.push(`<b>有 ${errors} 个文件或文件夹无法读取，不会上传。</b>`);
+  notes.push('上传期间请不要关闭或刷新这个页面。');
+  if (!await confirmDlg({ title: tops.length === 1 ? `上传「${esc(tops[0])}」？` : `上传 ${tops.length} 个项目？`, body: notes.join('<br><br>'), ok: '开始上传' })) return;
+  // creating a folder creates its parents too
+  const parents = new Set(dirs.flatMap(d => d.split('/').map((_, i, a) => a.slice(0, i).join('/'))));
+  const leaves = dirs.filter(d => !parents.has(d));
+  return startUpload(files.map(f => ({ file: f.file, dir: joinPath(dir, f.dir), name: f.file.name })), { dir, dirs: leaves.map(d => joinPath(dir, d)), folder: true, done });
+}
+
 async function pageDrive(el, rawPath) {
   DV.path = rawPath ? decodeURIComponent(rawPath) : '';
   DV.sel = null; DV.q = '';
@@ -610,7 +798,9 @@ async function pageDrive(el, rawPath) {
         <button class="btn" onclick="GB.askAI('帮我分析一下云盘空间：哪些服务器和任务占用最多，有没有可以优化的地方？')">${icon('sparkle', 15)}空间分析</button>
         <button class="btn" id="dv-mk">${icon('folder', 15)}新建文件夹</button>
         <button class="btn pri" id="dv-up">${icon('upload', 15)}上传文件</button>
+        <button class="btn hide-m" id="dv-updir">${icon('upload', 15)}上传文件夹</button>
         <input type="file" id="dv-upf" multiple hidden>
+        <input type="file" id="dv-updf" webkitdirectory hidden>
       </div></div>
     <div id="dv-storage">${storageCard(S.storage)}</div>
     <div class="drive-bar" style="margin-top:28px">
@@ -630,85 +820,13 @@ async function pageDrive(el, rawPath) {
   const drawStorage = () => { const b = $('#dv-storage'); if (b) { b.innerHTML = storageCard(S.storage); const r = $('#st-refresh'); if (r) r.onclick = async (e) => { await busy(e.currentTarget, () => loadStorage(true)); drawStorage(); drawExtra(); loadDir(true); }; } };
   drawStorage();
   if (!S.storage || Date.now() - new Date(S.storage.updated) > 120000) loadStorage().then(() => { drawStorage(); drawExtra(); });
-  const uploadFiles = async (fileList) => {
-    const files = [...(fileList || [])];
-    if (!files.length) return;
-    const bar = $('#dv-upbar');
-    const CHUNK = 50 * 1024 * 1024;
-    const dir = DV.path; // the user may browse elsewhere while this runs
+  const uploaded = () => { drawStorage(); drawExtra(); };
+  const uploadFiles = (fileList) => {
     const used = new Set(); // names taken within this batch
-    // Read into memory before sending: camera apps may still rewrite or remove a fresh photo, which
-    // would break the request halfway with nothing but a generic network error.
-    const readBlob = async (blob) => {
-      try { return new Blob([await blob.arrayBuffer()]); }
-      catch (e) { throw new Error('读取失败，请先用相机拍好，再从相册选择上传'); }
-    };
-    const sendBlob = (url, blob, onProg) => new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', url);
-      xhr.withCredentials = true;
-      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && onProg) onProg(ev.loaded); };
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) return resolve();
-        if (xhr.status === 401) { showLogin(); return reject(new Error('请先登录')); }
-        if (xhr.status === 413) return reject(new Error('分片超过网关请求大小限制'));
-        let msg = `上传失败（${xhr.status}）`;
-        try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
-        reject(new Error(msg));
-      };
-      xhr.onerror = () => reject(Object.assign(new Error('网络中断，上传失败'), { network: true }));
-      xhr.send(blob);
-    });
-    // Connections often drop while the camera is in front; a whole-file upload is safe to repeat.
-    const sendWithRetry = async (...args) => {
-      for (let n = 0; ; n++) {
-        try { return await sendBlob(...args); }
-        catch (e) { if (!e.network || n >= 2) throw e; await new Promise(r => setTimeout(r, 1000 * (n + 1))); }
-      }
-    };
-    const setProg = (loaded, total, extra = '') => {
-      const pct = total > 0 ? Math.min(99, Math.round(loaded / total * 100)) : 0;
-      const p = $('#up-p'), t = $('#up-pct'), m = $('#up-m');
-      if (p) p.style.width = pct + '%';
-      if (t) t.textContent = pct + '%';
-      if (m) m.textContent = extra || `${bytes(loaded)} / ${bytes(total)}`;
-    };
-    let ok = 0;
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i], name = uploadName(f, used);
-      if (bar) bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600">正在上传 (${i + 1}/${files.length})：${esc(name)}</div><div class="xs muted" id="up-m">${bytes(f.size)}</div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right">0%</span></div>`;
-      try {
-        if (f.size <= CHUNK) {
-          await sendWithRetry(`/api/drive/upload?path=${encodeURIComponent(dir)}&name=${encodeURIComponent(name)}`, await readBlob(f), (loaded) => setProg(loaded, f.size));
-        } else {
-          const init = await api('POST', '/api/drive/upload/init', { path: dir, name });
-          const step = init.chunk_size || CHUNK;
-          const totalChunks = Math.ceil(f.size / step);
-          try {
-            for (let off = 0, idx = 0; off < f.size; off += step, idx++) {
-              const slice = await readBlob(f.slice(off, Math.min(f.size, off + step)));
-              await sendBlob(`/api/drive/upload/${encodeURIComponent(init.id)}/chunk`, slice, (loaded) => {
-                setProg(off + loaded, f.size, `${bytes(off + loaded)} / ${bytes(f.size)} · 分片 ${idx + 1}/${totalChunks}`);
-              });
-            }
-            setProg(f.size, f.size, '正在写入 Google Drive…');
-            await api('POST', `/api/drive/upload/${encodeURIComponent(init.id)}/finish`);
-          } catch (err) {
-            api('DELETE', `/api/drive/upload/${encodeURIComponent(init.id)}`).catch(() => {});
-            throw err;
-          }
-        }
-        ok++;
-      } catch (err) { toast(`${name}：${err.message}`, 'error'); }
-    }
-    if (bar) bar.innerHTML = '';
-    if (ok) {
-      toast(ok === 1 ? '文件已上传' : `已上传 ${ok} 个文件`);
-      delete DV.cache[dir];
-      if (DV.path === dir) loadDir(true);
-      loadStorage(true).then(() => { drawStorage(); drawExtra(); });
-    }
+    return startUpload([...(fileList || [])].map(file => ({ file, dir: DV.path, name: uploadName(file, used) })), { dir: DV.path, done: uploaded });
   };
+  const uploadFolder = (picked) => confirmFolderUpload(picked, DV.path, uploaded);
+  drawUpbar();
   const promptMkdir = (targetPath = DV.path, onDone = null) => {
     const d = sheet({
       title: '新建文件夹', sub: `位置：${esc((S.storage?.root || 'GBackup') + (targetPath ? '/' + targetPath : ''))}`,
@@ -745,13 +863,22 @@ async function pageDrive(el, rawPath) {
   };
   DV.promptMkdir = promptMkdir;
   // Reset before picking, not after: clearing the input can release a photo that is still being read.
-  const pickFiles = () => { const inp = $('#dv-upf'); if (inp) { inp.value = ''; inp.click(); } };
+  const pick = (sel) => { if (UP) return toast('已有上传正在进行，请等它完成', 'error'); const inp = $(sel); if (inp) { inp.value = ''; inp.click(); } };
+  const pickFiles = () => pick('#dv-upf'), pickFolder = () => pick('#dv-updf');
   $('#dv-up').onclick = pickFiles;
   $('#dv-upf').onchange = (e) => uploadFiles(e.target.files);
+  $('#dv-updir').onclick = pickFolder;
+  $('#dv-updf').onchange = (e) => uploadFolder(pickedFolder(e.target.files));
   const fbox = $('#dv-files');
   fbox.ondragover = (e) => { e.preventDefault(); fbox.classList.add('drop-over'); };
   fbox.ondragleave = (e) => { if (!fbox.contains(e.relatedTarget)) fbox.classList.remove('drop-over'); };
-  fbox.ondrop = (e) => { e.preventDefault(); fbox.classList.remove('drop-over'); if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files); };
+  fbox.ondrop = async (e) => {
+    e.preventDefault(); fbox.classList.remove('drop-over');
+    const entries = [...(e.dataTransfer.items || [])].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+    if (!entries.some(x => x.isDirectory)) { if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files); return; }
+    const dir = DV.path; // walking a big folder takes a while
+    confirmFolderUpload(await walkEntries(entries), dir, uploaded);
+  };
   fbox.onclick = (e) => {
     if (!e.target.closest('[data-p]')) {
       DV.sel = null;
@@ -766,6 +893,7 @@ async function pageDrive(el, rawPath) {
     ctxMenu(ev.clientX, ev.clientY, [
       { icon: 'folder', label: '新建文件夹', run: () => promptMkdir() },
       { icon: 'upload', label: '上传文件…', run: pickFiles },
+      { icon: 'upload', label: '上传文件夹…', run: pickFolder },
       '-',
       { icon: 'refresh', label: '刷新', run: () => loadDir(true) },
     ]);
@@ -848,7 +976,7 @@ function drawFiles(noAnim = false) {
   const box = $('#dv-files'); if (!box) return;
   const list = sortedEntries();
   if (!list.length) {
-    box.innerHTML = `<div class="empty"><div class="art">${ficon(DV.q ? 'search' : 'cloud', 28)}</div><h4>${DV.q ? '没有找到' : DV.path ? '这个文件夹是空的' : '云盘里还没有备份'}</h4><p>${DV.q ? '换个关键词试试' : DV.path ? '右键可新建文件夹或上传文件' : '运行一次备份任务，或右键新建文件夹 / 上传本地文件。'}</p></div>`;
+    box.innerHTML = `<div class="empty"><div class="art">${ficon(DV.q ? 'search' : 'cloud', 28)}</div><h4>${DV.q ? '没有找到' : DV.path ? '这个文件夹是空的' : '云盘里还没有备份'}</h4><p>${DV.q ? '换个关键词试试' : DV.path ? '右键可新建文件夹，或把文件、文件夹拖进来上传' : '运行一次备份任务，或右键新建文件夹 / 上传本地文件。'}</p></div>`;
     return;
   }
   const key = (e) => esc(e.path);
