@@ -123,20 +123,64 @@ const FOLDER = (s = 64) => {
   return `<svg width="${s}" height="${s * .8125}" viewBox="0 0 64 52" aria-hidden="true"><defs><linearGradient id="fdb${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#58b0fa"/><stop offset="1" stop-color="#2b82e3"/></linearGradient><linearGradient id="fdf${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#89ceff"/><stop offset=".55" stop-color="#5ab3fa"/><stop offset="1" stop-color="#3c96ee"/></linearGradient></defs><path d="M4 9.5A5.5 5.5 0 0 1 9.5 4h12.6a4.4 4.4 0 0 1 3.1 1.28l2.5 2.44A4.4 4.4 0 0 0 30.8 9H54.5A5.5 5.5 0 0 1 60 14.5V22H4Z" fill="url(#fdb${id})"/><rect x="4" y="13.5" width="56" height="34.5" rx="5.5" fill="url(#fdf${id})"/><path d="M9.5 14.3h45" stroke="#fff" stroke-opacity=".55" stroke-width="1.1" stroke-linecap="round"/><path d="M5 42.5h54" stroke="#1860b8" stroke-opacity=".14" stroke-width="1"/><path d="M4.6 44.5A5.5 5.5 0 0 0 9.5 48h45a5.5 5.5 0 0 0 4.9-3.5" fill="none" stroke="#1b65c4" stroke-opacity=".28" stroke-width="1"/></svg>`;
 };
 const isImg = (name) => /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(String(name || ''));
+// File icons: gradient, what is drawn on the page (a key of I or DOC_ART, or letters), extensions.
+const DOC_ART = {
+  text: '<path d="M4.5 6h15M4.5 11h15M4.5 16h9"/>',
+  code: '<path d="m8.2 6.5-5.4 5.5 5.4 5.5M15.8 6.5l5.4 5.5-5.4 5.5"/>',
+  play: '<path d="M7.5 5.2v13.6L19 12Z" fill="#fff"/>',
+  music: '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.4" cy="17.5" r="2.6" fill="#fff"/><circle cx="16.4" cy="15.5" r="2.6" fill="#fff"/>',
+  book: '<path d="M12 6.6C9.8 5 6.8 4.6 3.4 4.9v13c3.4-.3 6.4.1 8.6 1.7 2.2-1.6 5.2-2 8.6-1.7v-13c-3.4-.3-6.4.1-8.6 1.7ZM12 6.6v13"/>',
+  data: '<ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/>',
+  box: '<path d="m12 3 8.2 4.4v9.2L12 21l-8.2-4.4V7.4ZM3.8 7.4 12 12l8.2-4.6M12 12v9"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2.4"/><path d="m3.8 7 8.2 6.2L20.2 7"/>',
+  disc: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.4"/>',
+};
 const DOC_KINDS = {
   ZST: ['#54b2ff', '#0a6ee8', 'archive'], GZ: ['#44d4e6', '#0c98b5', 'archive'], TAR: ['#8580ff', '#524ce0', 'archive'],
-  ENC: ['#ffbe55', '#f58200', 'lock'], SHA: ['#b8bac2', '#7e808a', 'shield'], IMG: ['#ff6b93', '#e02d64', 'image'], FILE: ['#b8bac2', '#7e808a', 'file'],
+  ENC: ['#ffbe55', '#f58200', 'lock'], SHA: ['#b8bac2', '#7e808a', 'shield'],
+  WORD: ['#4f94f0', '#1c55b8', 'W', 'doc docx docm dot dotx wps wpt odt rtf pages'],
+  EXCEL: ['#3cc182', '#0f7a43', 'X', 'xls xlsx xlsm xlsb xlt xltx et ett ods csv tsv numbers'],
+  PPT: ['#ff8a5c', '#cf4420', 'P', 'ppt pptx pptm pps ppsx pot potx dps dpt odp key'],
+  PDF: ['#ff6b62', '#d3221c', 'PDF', 'pdf'],
+  TEXT: ['#9aa7ba', '#5f6d82', 'text', 'txt md markdown log tex bib nfo srt ass vtt'],
+  BOOK: ['#d3a06c', '#96622f', 'book', 'epub mobi azw azw3 caj nh kdh chm djvu'],
+  IMG: ['#ff6b93', '#e02d64', 'image', 'png jpg jpeg jpe gif webp svg bmp ico avif heic heif tif tiff raw cr2 cr3 nef arw dng'],
+  DESIGN: ['#c58cff', '#8038d6', 'edit', 'psd psb ai eps sketch fig xd indd cdr dwg dxf vsd vsdx drawio'],
+  VIDEO: ['#a07bff', '#5b32d6', 'play', 'mp4 mov mkv avi wmv flv webm m4v mpg mpeg 3gp rmvb'],
+  AUDIO: ['#ff7ac0', '#d42a86', 'music', 'mp3 wav flac aac m4a ogg opus wma ape amr aiff mid'],
+  ZIP: ['#f2c04d', '#b97f0c', 'archive', 'zip rar 7z bz2 xz tgz tbz txz lz4 cab'],
+  CODE: ['#4cc9c0', '#157f86', 'code', 'js mjs cjs ts jsx tsx vue py ipynb go rs java kt c h cpp hpp cc cs php rb swift r m lua pl sh bash zsh bat cmd ps1 html htm css scss less json jsonl xml yaml yml toml ini conf cfg env'],
+  DATA: ['#6f9bd1', '#39639b', 'data', 'sql db sqlite sqlite3 mdb accdb dump bak rdb parquet sav dta mat'],
+  APP: ['#7d8796', '#454d5a', 'box', 'exe msi apk ipa dmg pkg deb rpm appimage jar'],
+  DISC: ['#8b93a3', '#525a69', 'disc', 'iso img vmdk qcow2 vhd vhdx'],
+  FONT: ['#8d99a8', '#55606e', 'Aa', 'ttf otf woff woff2 ttc'],
+  MAIL: ['#5cc0f5', '#1b81c4', 'mail', 'eml msg mbox ics vcf'],
+  CERT: ['#e5b254', '#a87414', 'key', 'pem crt cer pfx p12 pub'],
+  FILE: ['#b8bac2', '#7e808a', 'file'],
+};
+const EXT_KIND = new Map(Object.entries(DOC_KINDS).flatMap(([k, d]) => (d[3] || '').split(' ').filter(Boolean).map(x => [x, k])));
+// [kind, label]. Snapshots keep their own names: db.sql.zst.enc is ENC, not SQL.
+const docKind = (name) => {
+  const n = String(name || '').toLowerCase();
+  const own = /\.sha256$/.test(n) ? 'SHA' : /\.enc$/.test(n) ? 'ENC' : /\.zst$/.test(n) ? 'ZST' : /\.gz$/.test(n) ? 'GZ' : /\.tar$/.test(n) ? 'TAR' : '';
+  if (own) return [own, own === 'SHA' ? 'SHA256' : own];
+  const ext = (n.match(/\.([a-z0-9]{1,8})$/) || [])[1] || '';
+  // an unknown ending is shown when it looks like one, not for "report.2024"
+  return [EXT_KIND.get(ext) || 'FILE', ext.length <= 6 && /[a-z]/.test(ext) || EXT_KIND.has(ext) ? ext.toUpperCase() : 'FILE'];
 };
 function DOC(name, s = 48) {
-  const kind = /\.sha256$/.test(name) ? 'SHA' : /\.enc$/.test(name) ? 'ENC' : /\.zst/.test(name) ? 'ZST' : /\.gz/.test(name) ? 'GZ' : /\.tar/.test(name) ? 'TAR' : isImg(name) ? 'IMG' : 'FILE';
+  const [kind, label] = docKind(name);
   const [c1, c2, g] = DOC_KINDS[kind];
   const id = ++_gid;
+  const font = `font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,sans-serif"`;
+  const art = DOC_ART[g] || I[g];
   return `<svg width="${s}" height="${s * 1.2}" viewBox="0 0 40 48" aria-hidden="true"><defs><linearGradient id="dg${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs>
     <path d="M7 1.5h18a3 3 0 0 1 2.12.88l9.5 9.5A3 3 0 0 1 37.5 14v27.5a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5v-35a5 5 0 0 1 5-5Z" fill="url(#dg${id})"/>
     <path d="M25.8 1.6V9.5A3.2 3.2 0 0 0 29 12.7h8.4" fill="#fff" fill-opacity=".3"/>
-    <g transform="translate(11.5 14.5) scale(.71)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".95">${I[g]}</g>
+    ${art ? `<g transform="translate(11.5 14.5) scale(.71)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".95">${art}</g>`
+      : `<text x="20" y="${g.length > 2 ? 28 : 30}" text-anchor="middle" font-size="${[0, 20, 16, 12][g.length]}" font-weight="800" fill="#fff" ${font}>${g}</text>`}
     <rect x="6.5" y="34" width="27" height="8.5" rx="4.25" fill="#000" fill-opacity=".16"/>
-    <text x="20" y="40.3" text-anchor="middle" font-size="5.8" font-weight="700" letter-spacing=".45" fill="#fff" fill-opacity=".96" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif">${kind === 'SHA' ? 'SHA256' : kind}</text>
+    <text x="20" y="40.3" text-anchor="middle" font-size="${label.length > 6 ? 4.8 : 5.8}" font-weight="700" letter-spacing=".45" fill="#fff" fill-opacity=".96" ${font}>${label}</text>
   </svg>`;
 }
 const snapParts = (name) => { const m = String(name).match(/-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)(\..+)$/); return m ? { when: `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`, ext: m[7] } : null; };
