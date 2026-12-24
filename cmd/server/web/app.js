@@ -632,6 +632,8 @@ function entriesSig(list) {
 
 // mtime in the URL: previews are cached for an hour, and an overwritten file must not show its old picture
 const previewUrl = (e) => `/api/drive/preview?path=${encodeURIComponent(e.path)}&v=${encodeURIComponent(e.mtime || '')}`;
+// The panel shrinks pictures for the file list; the originals are only loaded to look at them.
+const thumbUrl = (e) => previewUrl(e).replace('/preview?', '/thumb?');
 // Phones call every photo taken from the file picker "image.jpg", so a second one would replace the first.
 function uploadName(f, used) {
   const ext = (f.name.match(/\.\w+$/) || [''])[0];
@@ -1320,9 +1322,22 @@ async function loadDir(force = false) {
     DV.loading = true;
     box.innerHTML = `<div class="tiles">${Array.from({ length: 6 }, () => `<div class="tile no-anim"><div class="sk" style="width:56px;height:48px;border-radius:10px"></div><div class="sk" style="width:76%;margin-top:8px"></div></div>`).join('')}</div>`;
   }
+  let quick = null, done = false; // what the panel remembers of this folder, until Google has answered
+  if (!cached) {
+    GET('/api/drive/list?quick=1&path=' + encodeURIComponent(p)).then(r => {
+      if (done || r.unknown || DV.path !== p || DV.cache[p]) return;
+      quick = r.entries;
+      DV.cache[p] = { entries: r.entries, crumbs: r.crumbs || {}, ts: Date.now() };
+      DV.entries = r.entries;
+      if (DV.pendingSel && r.entries.some(e => e.path === DV.pendingSel)) DV.sel = DV.pendingSel;
+      DV.crumbLabels = Object.assign(DV.crumbLabels || {}, r.crumbs || {});
+      drawCrumbs();
+      drawFiles();
+    }).catch(() => {});
+  }
   try {
-    const r = await GET('/api/drive/list?path=' + encodeURIComponent(p));
-    const prevSig = cached ? entriesSig(cached.entries) : '';
+    const r = await GET('/api/drive/list?path=' + encodeURIComponent(p)).finally(() => { done = true; });
+    const prevSig = cached || quick ? entriesSig(DV.cache[p]?.entries || []) : '';
     const syncingItems = (DV.cache[p]?.entries || []).filter(x => x._syncing && !r.entries.some(y => y.path === x.path));
     const merged = syncingItems.length ? [...syncingItems, ...r.entries] : r.entries;
     DV.cache[p] = { entries: merged, crumbs: r.crumbs || {}, ts: Date.now() };
@@ -1333,9 +1348,10 @@ async function loadDir(force = false) {
     DV.crumbLabels = Object.assign(DV.crumbLabels || {}, r.crumbs || {});
     merged.forEach(e => { if (e.label) DV.crumbLabels[e.path] = e.label; });
     drawCrumbs();
-    if (!cached || force || prevSig !== entriesSig(merged)) drawFiles(!!cached);
+    if (!(cached || quick) || force || prevSig !== entriesSig(merged)) drawFiles(!!(cached || quick));
   } catch (e) {
-    if (!cached) box.innerHTML = `<div class="empty mini"><p>${esc(e.message)}</p>${/配置|服务账号/.test(e.message) ? '<a class="btn pri" style="margin-top:14px" href="#/settings">去设置</a>' : ''}</div>`;
+    if (quick) toast('读取文件夹失败，显示的是上次的内容：' + e.message, 'error');
+    else if (!cached) box.innerHTML = `<div class="empty mini"><p>${esc(e.message)}</p>${/配置|服务账号/.test(e.message) ? '<a class="btn pri" style="margin-top:14px" href="#/settings">去设置</a>' : ''}</div>`;
   }
   DV.loading = false;
 }
@@ -1353,7 +1369,7 @@ function entryIcon(e, s) {
   if (e.dir) return FOLDER(s);
   if (isImg(e.name)) {
     const cls = s >= 48 ? 'fi-img' : 'fi-s-img';
-    return `<div class="${cls}"><img src="${esc(previewUrl(e))}" alt="${esc(e.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="fi-fb">${DOC(e.name, s * .72)}</span></div>`;
+    return `<div class="${cls}"><img src="${esc(thumbUrl(e))}" alt="${esc(e.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="fi-fb">${DOC(e.name, s * .72)}</span></div>`;
   }
   return DOC(e.name, s * .72);
 }
@@ -1497,7 +1513,7 @@ function showProperties(e) {
   const d = sheet({
     title: '属性',
     body: `<div class="prop-head">
-        ${img ? `<img class="insp-thumb" id="pr-img" src="${esc(previewUrl(e))}" alt="${esc(e.name)}">` : `<div class="big">${entryIcon(e, 84)}</div>`}
+        ${img ? `<img class="insp-thumb" id="pr-img" src="${esc(thumbUrl(e))}" onerror="this.onerror=null;this.src=this.src.replace('/thumb?','/preview?')" alt="${esc(e.name)}">` : `<div class="big">${entryIcon(e, 84)}</div>`}
         <h3>${esc(e.label || e.name)}</h3>
         <div class="kind">${kind}</div>
       </div>

@@ -44,7 +44,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	rcd.stop()
+	os.Exit(code)
 }
 
 type testNode struct {

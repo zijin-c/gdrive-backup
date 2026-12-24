@@ -536,7 +536,7 @@ func (c *cluster) promote(failover bool) {
 	st.normalize()
 	st.Save()
 	st.mu.Unlock()
-	invalidateStorage()
+	dropStorage()
 	log.Printf("cluster: 本机成为主面板（第 %d 任）", c.term)
 	if failover {
 		go c.s.notify(fmt.Sprintf("🔁 主面板 %s 失联，已自动切换到 %s", old, c.url), false)
@@ -640,7 +640,7 @@ func (c *cluster) sync() error {
 	st.normalize()
 	st.Save()
 	st.mu.Unlock()
-	invalidateStorage()
+	dropStorage()
 	c.mu.Lock()
 	c.syncedRev, c.lastSync, c.syncErr = in.Rev, time.Now(), ""
 	if first {

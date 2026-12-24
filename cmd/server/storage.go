@@ -69,7 +69,8 @@ var (
 	storageScan  sync.Mutex // held during a scan
 	storageMu    sync.Mutex
 	storageCache *storageInfo
-	storageGen   int // counts changes to the drive
+	storageGen   int       // counts switches to another drive
+	storageSince time.Time // last change to the drive, older scans don't show it
 )
 
 func kindOf(name string, dir bool) string {
@@ -195,7 +196,18 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 		info.Scope, info.DriveName = "user", cfg.Impersonate
 	}
 
-	if out, err := rcloneRun(ctx, dc, "about", "--json", dc.Remote); err == nil {
+	type result struct {
+		out []byte
+		err error
+	}
+	about := make(chan result, 1)
+	go func() {
+		out, err := rcloneRun(ctx, dc, "about", "--json", dc.Remote)
+		about <- result{out, err}
+	}()
+	out, err := rcloneRun(ctx, dc, "lsjson", "-R", "--no-mimetype", dc.Remote)
+	if ab := <-about; ab.err == nil {
+		out := ab.out
 		var ab struct {
 			Total, Used, Free, Trashed *int64
 		}
@@ -214,7 +226,6 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 		}
 	}
 
-	out, err := rcloneRun(ctx, dc, "lsjson", "-R", "--no-mimetype", dc.Remote)
 	if err != nil {
 		if !strings.Contains(err.Error(), "directory not found") {
 			info.Error = err.Error()
@@ -306,7 +317,7 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 func (s *Server) handleStorage(w http.ResponseWriter, r *http.Request) {
 	since := time.Now()
 	if r.URL.Query().Get("refresh") == "" {
-		since = since.Add(-2 * time.Minute)
+		since = usableSince(2 * time.Minute)
 	}
 	writeJSON(w, 200, s.storage(since))
 }
@@ -326,18 +337,79 @@ func (s *Server) storage(since time.Time) *storageInfo {
 	info := s.computeStorage(ctx)
 	storageMu.Lock()
 	defer storageMu.Unlock()
-	if info.Error == "" && gen == storageGen { // else something changed during the scan
+	if info.Error == "" && gen == storageGen {
 		storageCache = info
 	}
 	return info
 }
 
+// usableSince is the time from which on a scan is recent enough: at most age old, and begun after
+// the last change.
+func usableSince(age time.Duration) time.Time {
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	if t := time.Now().Add(-age); t.After(storageSince) {
+		return t
+	}
+	return storageSince
+}
+
+// invalidateStorage marks the last scan as outdated. It stays for places that show something at
+// once and check it afterwards.
 func invalidateStorage() {
+	storageMu.Lock()
+	storageSince = time.Now()
+	storageMu.Unlock()
+	forgetDriveStats()
+}
+
+// dropStorage is for another drive or other settings: nothing known applies any more.
+func dropStorage() {
 	storageMu.Lock()
 	storageCache = nil
 	storageGen++
 	storageMu.Unlock()
-	forgetDriveStats()
+	invalidateStorage()
+}
+
+// forgetEntry takes a deleted or moved file or folder out of the last scan.
+func forgetEntry(p string) {
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	if storageCache == nil {
+		return
+	}
+	info := *storageCache // others may be reading the old one
+	info.tree = make([]driveEntry, 0, len(storageCache.tree))
+	for _, e := range storageCache.tree {
+		if e.Path != p && e.Path != p+".sha256" && !strings.HasPrefix(e.Path, p+"/") {
+			info.tree = append(info.tree, e)
+		}
+	}
+	storageCache = &info
+}
+
+// knownFolder lists a folder from the last scan.
+func knownFolder(p string) ([]driveEntry, bool) {
+	storageMu.Lock()
+	info := storageCache
+	storageMu.Unlock()
+	if info == nil {
+		return nil, false
+	}
+	found, entries := p == "", []driveEntry{}
+	for _, e := range info.tree {
+		if e.Dir && e.Path == p {
+			found = true
+		}
+		if parent, _ := path.Split(e.Path); strings.TrimSuffix(parent, "/") == p {
+			if e.Dir {
+				e.Size = -1
+			}
+			entries = append(entries, e)
+		}
+	}
+	return entries, found
 }
 
 // cleanDrivePath keeps browsing inside the backup root.
@@ -364,9 +436,18 @@ func (s *Server) handleDriveList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	}
+	if r.URL.Query().Get("quick") != "" {
+		entries, ok := knownFolder(p)
+		if !ok {
+			writeJSON(w, 200, map[string]bool{"unknown": true})
+			return
+		}
+		s.writeDriveList(w, p, entries)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	out, err := rcloneRun(ctx, dc, "lsjson", proto.JoinRemote(dc.Remote, p))
+	out, err := rcloneRun(ctx, dc, "lsjson", "--no-mimetype", proto.JoinRemote(dc.Remote, p))
 	entries := []driveEntry{}
 	if err != nil {
 		if !strings.Contains(err.Error(), "directory not found") {
@@ -394,6 +475,10 @@ func (s *Server) handleDriveList(w http.ResponseWriter, r *http.Request) {
 			entries = append(entries, e)
 		}
 	}
+	s.writeDriveList(w, p, entries)
+}
+
+func (s *Server) writeDriveList(w http.ResponseWriter, p string, entries []driveEntry) {
 	// folder sizes come from the cached usage scan when available
 	storageMu.Lock()
 	if storageCache != nil {
@@ -515,6 +600,7 @@ func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
 			rcloneRun(ctx, dc, "moveto", src+".sha256", dst+".sha256")
 		}
 	}
+	forgetEntry(p)
 	s.st.mu.Lock()
 	days := s.trashDaysLocked()
 	now := time.Now()
@@ -602,6 +688,7 @@ func (s *Server) handleDriveMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	invalidateStorage()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -679,6 +766,7 @@ func (s *Server) handleDriveMove(w http.ResponseWriter, r *http.Request) {
 			rcloneRun(ctx, dc, "moveto", src+".sha256", dst+".sha256")
 		}
 	}
+	forgetEntry(from)
 	invalidateStorage()
 	writeJSON(w, 200, map[string]any{"ok": true, "path": dstRel})
 }

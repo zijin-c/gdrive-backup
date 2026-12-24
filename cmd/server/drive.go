@@ -64,6 +64,12 @@ func rcloneCmd(ctx context.Context, dc *proto.DriveConf, args ...string) *exec.C
 }
 
 func rcloneRun(ctx context.Context, dc *proto.DriveConf, args ...string) ([]byte, error) {
+	if out, err, ok := tryRc(ctx, dc, args); ok {
+		return out, err
+	}
+	if args[0] == "move" { // the resident rclone still knows the folders at their old place
+		defer rcd.forget()
+	}
 	cmd := rcloneCmd(ctx, dc, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

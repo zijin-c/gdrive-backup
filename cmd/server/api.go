@@ -918,7 +918,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.Save()
 	s.st.mu.Unlock()
-	invalidateStorage()
+	dropStorage()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

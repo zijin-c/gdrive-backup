@@ -247,7 +247,7 @@ func (s *Server) execAITool(ctx context.Context, name string, raw json.RawMessag
 		return out(list)
 
 	case "get_storage":
-		info := s.storage(time.Now().Add(-5 * time.Minute))
+		info := s.storage(usableSince(5 * time.Minute))
 		groups := func(gs []usageGroup) []string {
 			var o []string
 			for _, g := range gs {

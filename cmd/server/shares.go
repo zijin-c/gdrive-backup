@@ -3,14 +3,11 @@ package main
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
 	"time"
-
-	"gbackup/internal/proto"
 )
 
 func (st *Store) Share(id string) *Share {
@@ -77,16 +74,10 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	size := req.Size
 	if size <= 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		out, err := rcloneRun(ctx, dc, "lsjson", "--files-only", proto.JoinRemote(dc.Remote, p))
-		cancel()
-		if err == nil {
-			var items []struct {
-				Size int64
-			}
-			if json.Unmarshal(out, &items) == nil && len(items) > 0 {
-				size = items[0].Size
-			}
+		if st, err := statDriveFile(ctx, dc, p); err == nil {
+			size = max(st.Size, 0)
 		}
+		cancel()
 	}
 	name := path.Base(p)
 	code := strings.TrimSpace(req.Code)

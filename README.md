@@ -202,6 +202,9 @@ API Key 只保存在面板服务器上，所有模型调用都由面板服务端
 - 上传文件夹或多个文件时，16 MB 以下的文件会打包成批上传（每批最多 100 个或 16 MB），再由面板拆开、一个个存进 Google Drive。最多 4 批或 4 个文件同时传，其中超过 16 MB 的大文件最多 3 个
 - 用电脑上的 Chrome 或 Edge 通过 HTTPS 打开面板时，32 MB 以上的文件用 4 条连接下载，断线后自动续传。下载期间不要关闭页面
 - 其他浏览器和分享链接由浏览器自己下载，支持断点续传，也可以用 IDM、aria2 等多线程工具，每个 IP 最多同时 8 条连接
+- 文件列表里的照片显示小缩略图，点开大图才下载原图。缩略图由面板生成，保存在数据目录的 `cache/thumbs`（约 200 MB 以内，可以随时删除）
+- 再次打开云盘文件夹时先显示面板记住的内容，再向 Google Drive 核对
+- 列目录、新建文件夹、移动文件、删除等小操作共用一个常驻的 rclone，不用每次重新登录 Google。它约占 50 MB 内存，10 分钟没有操作就自动退出；内存很小的 VPS 可以设 `GB_RCLONE_DAEMON=off` 关掉
 
 **Agent 常用命令**（在被备份的服务器上）：
 
@@ -245,7 +248,7 @@ internal/proto/  两端共享的数据结构
 Dockerfile, docker-compose.yml, Caddyfile, build.sh
 ```
 
-**环境变量**：`GB_DATA` 数据目录 · `GB_ADDR` 监听地址 · `GB_ADMIN_PASSWORD` 初始密码 · `GB_PUBLIC_URL` 对外地址 · `TZ` 时区 · `GB_NODE_URL` / `GB_PEERS` / `GB_CLUSTER_SECRET` / `GB_CLUSTER_ROLE` 高可用 · `GB_DEV_REMOTE` 开发用，把备份写到本地目录而不是 Google Drive
+**环境变量**：`GB_DATA` 数据目录 · `GB_ADDR` 监听地址 · `GB_ADMIN_PASSWORD` 初始密码 · `GB_PUBLIC_URL` 对外地址 · `TZ` 时区 · `GB_NODE_URL` / `GB_PEERS` / `GB_CLUSTER_SECRET` / `GB_CLUSTER_ROLE` 高可用 · `GB_RCLONE_DAEMON=off` 不使用常驻 rclone · `GB_DEV_REMOTE` 开发用，把备份写到本地目录而不是 Google Drive
 
 ## 关于存储空间
 

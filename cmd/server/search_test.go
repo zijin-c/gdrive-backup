@@ -28,8 +28,8 @@ func TestDriveSearch(t *testing.T) {
 		os.WriteFile(p, []byte("12345"), 0o600)
 	}
 	s := testServer(t)
-	invalidateStorage()
-	defer invalidateStorage()
+	dropStorage()
+	defer dropStorage()
 	find := func(q, more string) (paths []string, stale bool) {
 		t.Helper()
 		w := httptest.NewRecorder()

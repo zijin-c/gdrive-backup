@@ -10,14 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gbackup/internal/proto"
@@ -87,6 +88,14 @@ func main() {
 	}
 
 	removeUploadParts()
+	go func() { // the resident rclone must not outlive the panel
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+		<-c
+		rcd.stop()
+		s.st.mu.Lock() // the state file must not be half written
+		os.Exit(0)
+	}()
 	go s.scheduler()
 
 	mux := http.NewServeMux()
@@ -133,26 +142,7 @@ func checkPassword(hash, pw string) bool {
 }
 
 func (s *Server) routes(mux *http.ServeMux) {
-	// static UI (cache-busted per server start so Cloudflare/browser never serve stale JS/CSS)
-	sub, _ := fs.Sub(webFS, "web")
-	if dir := os.Getenv("GB_WEB_DIR"); dir != "" { // dev: serve UI from disk, no rebuild needed
-		sub = os.DirFS(dir)
-	}
-	assetVer := newID(4)
-	static := http.FileServerFS(sub)
-	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			if b, err := fs.ReadFile(sub, "index.html"); err == nil {
-				html := strings.ReplaceAll(string(b), `href="app.css"`, `href="app.css?v=`+assetVer+`"`)
-				html = strings.ReplaceAll(html, `src="app.js"`, `src="app.js?v=`+assetVer+`"`)
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.Write([]byte(html))
-				return
-			}
-		}
-		static.ServeHTTP(w, r)
-	}))
+	mux.Handle("GET /", webUI())
 
 	// agent bootstrap
 	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
@@ -197,6 +187,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/drive/search", s.auth(s.handleDriveSearch))
 	mux.HandleFunc("GET /api/drive/list", s.auth(s.handleDriveList))
 	mux.HandleFunc("GET /api/drive/download", s.auth(s.handleDriveDownload))
+	mux.HandleFunc("GET /api/drive/thumb", s.auth(s.handleDriveThumb))
 	mux.HandleFunc("GET /api/drive/preview", s.auth(s.handleDrivePreview))
 	mux.HandleFunc("POST /api/drive/delete", s.auth(s.handleDriveDelete))
 	mux.HandleFunc("POST /api/drive/upload", s.auth(s.handleDriveUpload))

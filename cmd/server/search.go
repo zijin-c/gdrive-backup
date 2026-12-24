@@ -72,8 +72,8 @@ next:
 	return out
 }
 
-// handleDriveSearch answers from the last listing at once. "stale" tells the browser that it is a
-// little old; asking again with fresh=1 waits for a new one.
+// handleDriveSearch answers from the last listing at once. "stale" tells the browser that it is
+// outdated; asking again with fresh=1 waits for a new one.
 func (s *Server) handleDriveSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	if len(q) > 500 {
@@ -83,7 +83,8 @@ func (s *Server) handleDriveSearch(w http.ResponseWriter, r *http.Request) {
 	storageMu.Lock()
 	info := storageCache
 	storageMu.Unlock()
-	if fresh := time.Now().Add(-searchFresh); info == nil || r.URL.Query().Get("fresh") != "" && info.Updated.Before(fresh) {
+	fresh := usableSince(searchFresh)
+	if info == nil || r.URL.Query().Get("fresh") != "" && info.Updated.Before(fresh) {
 		info = s.storage(fresh)
 	}
 	if info.Error != "" {
@@ -102,5 +103,5 @@ func (s *Server) handleDriveSearch(w http.ResponseWriter, r *http.Request) {
 			hits[i].Size = info.dirs[hits[i].Path]
 		}
 	}
-	writeJSON(w, 200, map[string]any{"entries": hits, "total": total, "stale": time.Since(info.Updated) > searchFresh})
+	writeJSON(w, 200, map[string]any{"entries": hits, "total": total, "stale": info.Updated.Before(fresh)})
 }
