@@ -666,20 +666,40 @@ const UP_CHUNK = 16 * 1024 * 1024;
 const joinPath = (...parts) => parts.filter(Boolean).join('/');
 window.addEventListener('beforeunload', (e) => { if (UP || DL) e.preventDefault(); });
 
+// Bytes per second over the last few seconds. marks: [time, bytes], oldest first.
+function speedOf(marks, n) {
+  const now = Date.now();
+  marks.push([now, n]);
+  while (marks.length > 2 && now - marks[0][0] > 6000) marks.shift();
+  const [t0, n0] = marks[0];
+  return now > t0 ? Math.max(0, n - n0) / (now - t0) * 1000 : 0;
+}
+function timeLeft(rest, speed) {
+  if (!(speed > 0) || rest <= 0) return '';
+  const s = Math.ceil(rest / speed);
+  if (s < 60) return ` · 剩 ${s} 秒`;
+  const m = Math.ceil(s / 60);
+  if (m < 60) return ` · 剩 ${m} 分钟`;
+  return m < 2880 ? ` · 剩 ${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : ` · 剩 ${Math.round(m / 1440)} 天`;
+}
+const upSent = (up) => { let n = up.sent; up.live.forEach(v => n += v); return n; };
+// By the clock, not by progress events: those stop coming when the line stalls.
+setInterval(() => { if (UP) { UP.speed = speedOf(UP.marks ||= [], upSent(UP)); drawUpProgress(); } }, 500);
+
 function drawUpbar() {
   const bar = $('#dv-upbar'); if (!bar) return;
   if (!UP) { bar.innerHTML = ''; return; }
-  bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600" id="up-t"></div><div class="xs muted ell" id="up-m"></div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right"></span><button class="iconbtn sm" id="up-x" title="取消上传" aria-label="取消上传">${icon('x', 14, '', 2.2)}</button></div>`;
+  bar.innerHTML = `<div class="upbar"><span class="spin"></span><div class="up-i"><div class="ell small" style="font-weight:600" id="up-t"></div><div class="xs muted ell num" id="up-m"></div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right"></span><button class="iconbtn sm" id="up-x" title="取消上传" aria-label="取消上传">${icon('x', 14, '', 2.2)}</button></div>`;
   $('#up-x').onclick = () => { if (!UP) return; UPQ.length = 0; UP.cancelled = true; UP.xhrs.forEach(x => x.abort()); drawUpProgress(); };
   drawUpProgress();
 }
 function drawUpProgress() {
   const t = $('#up-t'); if (!t || !UP) return;
-  let live = 0;
-  UP.live.forEach(n => live += n);
-  const sent = UP.sent + live, pct = UP.total > 0 ? Math.min(99, Math.round(sent / UP.total * 100)) : 0;
+  const sent = upSent(UP), pct = UP.total > 0 ? Math.min(99, Math.round(sent / UP.total * 100)) : 0;
   t.textContent = UP.cancelled ? '正在取消…' : UP.preparing ? '正在创建文件夹…' : `正在上传 (${Math.min(UP.finished + 1, UP.count)}/${UP.count})：${UP.current}`;
-  $('#up-m').textContent = `${bytes(sent)} / ${bytes(UP.total)}${UP.failed.length ? ` · ${UP.failed.length} 个失败` : ''}${queued() ? ` · 另有 ${queued()} 个排队` : ''}${UP.retrying ? ' · 网络不稳，正在重试…' : ''}`;
+  const speed = UP.speed || 0;
+  const pace = UP.cancelled || UP.preparing || UP.retrying ? '' : UP.total > 0 && sent >= UP.total ? '正在存入云盘… · ' : speed > 0 ? `${bytes(speed)}/s · ` : '';
+  $('#up-m').textContent = `${pace}${bytes(sent)} / ${bytes(UP.total)}${pace && !UP.failed.length ? timeLeft(UP.total - sent, speed) : ''}${UP.failed.length ? ` · ${UP.failed.length} 个失败` : ''}${queued() ? ` · 另有 ${queued()} 个排队` : ''}${UP.retrying ? ' · 网络不稳，正在重试…' : ''}`;
   $('#up-p').style.width = pct + '%';
   $('#up-pct').textContent = pct + '%';
 }
@@ -814,11 +834,8 @@ function drawDl() {
     document.body.appendChild(el);
     $('#dl-x').onclick = () => { if (DL) { DL.cancelled = true; DL.ctl.abort(); } };
   }
-  const now = Date.now();
-  DL.marks.push([now, DL.got]);
-  while (DL.marks.length > 2 && now - DL.marks[0][0] > 5000) DL.marks.shift();
-  const [t0, g0] = DL.marks[0], speed = now > t0 ? (DL.got - g0) / (now - t0) * 1000 : 0;
-  $('#dl-m').textContent = DL.saving ? '正在保存…' : `${bytes(DL.got)} / ${bytes(DL.size)}${DL.retrying ? ' · 网络不稳，正在续传…' : speed > 0 ? ` · ${bytes(speed)}/s` : ''}`;
+  const speed = speedOf(DL.marks, DL.got);
+  $('#dl-m').textContent = DL.saving ? '正在保存…' : `${!DL.retrying && speed > 0 ? `${bytes(speed)}/s · ` : ''}${bytes(DL.got)} / ${bytes(DL.size)}${DL.retrying ? ' · 网络不稳，正在续传…' : timeLeft(DL.size - DL.got, speed)}`;
   $('#dl-p').style.width = (DL.size ? Math.min(100, DL.got / DL.size * 100) : 0) + '%';
 }
 

@@ -984,3 +984,5 @@ svg.i.fill { stroke-width: 0; }
   .drive-tools .seg button { padding-left: 9px; padding-right: 9px; }
   .drive-tools .iconbtn { width: 32px; height: 32px; flex-shrink: 0; }
 }
+.up-i { min-width: 0; max-width: 55%; }
+@media (max-width: 800px) { .up-i { max-width: none; flex: 1 1 100%; } .up-i + .ub { display: none; } .up-i #up-m { white-space: normal; } }
