@@ -213,7 +213,8 @@ func TestUpdateRestartsIntoNewBuild(t *testing.T) {
 	}
 	wait("new build", func() bool { // the session is still valid
 		c, b := call("GET", "/api/update?check=0", "")
-		return c == 200 && strings.Contains(b, `"commit":"`+c2)
+		var u struct{ Commit string } // of the running build; "latest" names the new one from the start
+		return c == 200 && json.Unmarshal([]byte(b), &u) == nil && u.Commit == c2
 	})
 	if out, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)); !strings.HasSuffix(out, c2) {
 		t.Fatalf("pid runs %s", out)
