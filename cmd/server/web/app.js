@@ -424,6 +424,7 @@ function updateTop(ov) {
 async function loadStorage(refresh) {
   try { S.storage = await GET('/api/storage' + (refresh ? '?refresh=1' : '')); } catch (e) {}
   updateQuota();
+  if (refresh && searchingAll()) runSearch(0); // something was moved, deleted or uploaded
   return S.storage;
 }
 function storageSegments(s) {
@@ -618,7 +619,7 @@ function runRow(r) {
 }
 
 // ================= cloud drive =================
-const DV = { path: '', view: 'grid', sort: 'name', q: '', entries: [], sel: null, pendingSel: null, loading: false, cache: {}, syncing: 0 };
+const DV = { path: '', view: 'grid', sort: 'name', q: '', entries: [], sel: null, pendingSel: null, loading: false, cache: {}, syncing: 0, scope: 'all', hits: null, total: 0, findErr: '', finding: false, reveal: null };
 try { DV.view = localStorage.getItem('gb-view') || 'grid'; } catch (e) {}
 function setDriveSync(delta) {
   DV.syncing = Math.max(0, DV.syncing + delta);
@@ -1115,9 +1116,68 @@ async function confirmFolderUpload({ files, dirs, errors }, dir, done) {
   return startUpload(files.map(f => ({ file: f.file, dir: joinPath(dir, f.dir), name: f.file.name })), { dir, dirs: leaves.map(d => joinPath(dir, d)), folder: true, done });
 }
 
+// ---------- search ----------
+// "all" asks the panel, which knows every file; "here" only filters the open folder.
+const searchingAll = () => DV.scope === 'all' && !!DV.q.trim() && !!$('#dv-find');
+let findTimer = null, findSeq = 0;
+function runSearch(delay = 300, fresh = false) {
+  clearTimeout(findTimer);
+  const n = ++findSeq, q = DV.q.trim();
+  DV.findErr = '';
+  DV.finding = searchingAll();
+  if (!DV.finding) { DV.hits = null; drawFind(); drawFiles(true); return; }
+  drawFind();
+  if (!DV.hits) drawFiles(true);
+  const ask = async (fresh) => {
+    try {
+      const r = await GET(`/api/drive/search?q=${encodeURIComponent(q)}${fresh ? '&fresh=1' : ''}`);
+      if (n !== findSeq || !$('#dv-find')) return;
+      const changed = !DV.hits || entriesSig(DV.hits) !== entriesSig(r.entries);
+      DV.hits = r.entries; DV.total = r.total; DV.finding = r.stale && !fresh;
+      if (changed) drawFiles(true);
+      if (DV.finding) { drawFind(); return ask(true); } // shown at once, then checked against a new listing
+    } catch (e) {
+      if (n !== findSeq) return;
+      DV.finding = false;
+      if (!DV.hits) { DV.findErr = e.message; drawFiles(true); }
+    }
+    drawFind();
+  };
+  findTimer = setTimeout(() => ask(fresh), delay);
+}
+function drawFind() {
+  const bar = $('#dv-find'); if (!bar) return;
+  if (!DV.q.trim()) { bar.innerHTML = ''; return; }
+  const all = DV.scope === 'all', n = all ? DV.total : sortedEntries().length;
+  const msg = all && !DV.hits ? (DV.finding ? '正在搜索…' : '') : `找到 ${n} 项${all && DV.hits.length < n ? `，只显示最相关的 ${DV.hits.length} 项，可以加关键词缩小范围` : ''}`;
+  bar.innerHTML = `<div class="find-bar"><div class="seg"><button data-s="all" class="${all ? 'on' : ''}">整个云盘</button><button data-s="here" class="${all ? '' : 'on'}">当前文件夹</button></div>${all && DV.finding ? '<span class="spin"></span>' : ''}<span class="small muted">${msg}</span></div>`;
+  $$('[data-s]', bar).forEach(b => b.onclick = () => { if (DV.scope === b.dataset.s) return; DV.scope = b.dataset.s; DV.hits = null; runSearch(0); });
+}
+function clearSearch() {
+  DV.q = '';
+  const i = $('#dv-q'); if (i) i.value = '';
+  runSearch(0);
+}
+const parentOf = (p) => p.split('/').slice(0, -1).join('/');
+const placeOf = (p) => [S.storage?.root || 'GBackup', ...parentOf(p).split('/').filter(Boolean).map((seg, i, a) => (DV.crumbLabels || {})[a.slice(0, i + 1).join('/')] || seg)].join(' / ');
+// Opens a folder, also from search results that show the folder which is open already.
+function goFolder(path, sel = null) {
+  DV.pendingSel = DV.reveal = sel;
+  if (path !== DV.path) return go('#/drive' + (path ? '/' + encodeURIComponent(path) : ''));
+  DV.sel = sel; DV.pendingSel = null;
+  clearSearch();
+}
+function dropHit(path) {
+  if (!DV.hits) return;
+  const left = DV.hits.filter(x => x.path !== path && !x.path.startsWith(path + '/'));
+  DV.total -= DV.hits.length - left.length;
+  DV.hits = left;
+  drawFind();
+}
+
 async function pageDrive(el, rawPath) {
   DV.path = rawPath ? decodeURIComponent(rawPath) : '';
-  DV.sel = null; DV.q = '';
+  DV.sel = null; DV.q = ''; DV.hits = null; DV.finding = false; findSeq++; clearTimeout(findTimer);
   el.innerHTML = `<div class="page">
     <div class="ph"><div><h1>云盘</h1></div>
       <div class="acts">
@@ -1133,13 +1193,14 @@ async function pageDrive(el, rawPath) {
       <div class="crumbs" id="dv-crumbs"></div>
       <div class="drive-tools">
         <span class="sync-pill" id="dv-sync" style="display:${DV.syncing > 0 ? 'inline-flex' : 'none'}"><span class="spin"></span>同步中…</span>
-        <div class="search dv-search">${icon('search', 15)}<input class="inp" id="dv-q" placeholder="搜索当前文件夹"></div>
+        <div class="search dv-search">${icon('search', 15)}<input class="inp" id="dv-q" type="search" placeholder="搜索云盘" aria-label="搜索云盘" autocomplete="off"></div>
         <div class="seg" id="dv-sort"><button data-v="name">名称</button><button data-v="date">日期</button><button data-v="size">大小</button></div>
         <div class="seg" id="dv-view"><button data-v="grid" title="图标">${icon('grid', 14)}</button><button data-v="list" title="列表">${icon('list', 14)}</button></div>
         <button class="iconbtn" id="dv-ref" title="刷新">${icon('refresh', 16)}</button>
       </div>
     </div>
     <div id="dv-upbar"></div>
+    <div id="dv-find"></div>
     <div class="drive-layout" id="dv-layout"><div class="card" id="dv-files" style="overflow:hidden"></div></div>
     <div id="dv-extra"></div>
   </div>`;
@@ -1225,10 +1286,13 @@ async function pageDrive(el, rawPath) {
     ]);
   };
   $('#dv-mk').onclick = () => promptMkdir();
-  $('#dv-q').oninput = (e) => { DV.q = e.target.value; drawFiles(true); };
+  const onFind = (e) => { DV.q = e.target.value; runSearch(); };
+  $('#dv-q').oninput = (e) => { if (!e.isComposing) onFind(e); }; // not for half-typed pinyin
+  $('#dv-q').addEventListener('compositionend', onFind);
+  $('#dv-q').onkeydown = (e) => { if (e.key === 'Escape' && !e.isComposing && DV.q) { e.preventDefault(); clearSearch(); } };
   $$('#dv-sort button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.sort); b.onclick = () => { DV.sort = b.dataset.v; $$('#dv-sort button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(true); }; });
   $$('#dv-view button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.view); b.onclick = () => { DV.view = b.dataset.v; try { localStorage.setItem('gb-view', DV.view); } catch (e) {} $$('#dv-view button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(true); }; });
-  $('#dv-ref').onclick = () => loadDir(true);
+  $('#dv-ref').onclick = () => searchingAll() ? runSearch(0, true) : loadDir(true);
   drawCrumbs(); drawExtra();
   await loadDir();
 }
@@ -1276,7 +1340,8 @@ async function loadDir(force = false) {
   DV.loading = false;
 }
 function sortedEntries() {
-  let list = DV.entries.filter(e => !DV.q || (e.name + (e.label || '')).toLowerCase().includes(DV.q.toLowerCase()));
+  const q = DV.q.trim().toLowerCase();
+  const list = searchingAll() ? [...(DV.hits || [])] : DV.entries.filter(e => !q || (e.name + (e.label || '')).toLowerCase().includes(q));
   const cmp = { name: (a, b) => (a.label || a.name).localeCompare(b.label || b.name, 'zh'), date: (a, b) => new Date(b.mtime) - new Date(a.mtime), size: (a, b) => b.size - a.size }[DV.sort];
   return list.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : cmp(a, b)));
 }
@@ -1300,19 +1365,27 @@ function entryMeta(e) {
 }
 function drawFiles(noAnim = false) {
   const box = $('#dv-files'); if (!box) return;
-  const list = sortedEntries();
+  const list = sortedEntries(), found = searchingAll();
+  if (found && !DV.hits) {
+    box.innerHTML = DV.findErr ? `<div class="empty mini"><p>${esc(DV.findErr)}</p></div>` : `<div class="flist">${Array.from({ length: 4 }, () => '<div class="li"><div class="sk" style="width:30px;height:30px;border-radius:8px"></div><div class="sk grow" style="height:14px"></div></div>').join('')}</div>`;
+    return;
+  }
   if (!list.length) {
     box.innerHTML = `<div class="empty"><div class="art">${ficon(DV.q ? 'search' : 'cloud', 28)}</div><h4>${DV.q ? '没有找到' : DV.path ? '这个文件夹是空的' : '云盘里还没有备份'}</h4><p>${DV.q ? '换个关键词试试' : DV.path ? '右键可新建文件夹，或把文件、文件夹拖进来上传' : '运行一次备份任务，或右键新建文件夹 / 上传本地文件。'}</p></div>`;
     return;
   }
   const key = (e) => esc(e.path);
-  if (DV.view === 'grid') {
+  if (DV.view === 'grid' && !found) { // results need room for their location
     box.innerHTML = `<div class="tiles">${list.map((e, i) => { const m = entryMeta(e); return `<div class="tile${noAnim ? ' no-anim' : ''}${e._syncing ? ' syncing' : ''}${DV.sel === e.path ? ' picked' : ''}" data-p="${key(e)}"${noAnim ? '' : ` style="animation-delay:${Math.min(i, 16) * 14}ms"`}><div class="fi">${entryIcon(e, 52)}</div><div class="nm" title="${esc(e.label || e.name)}">${tileName(e)}</div>${m ? `<div class="meta">${m}</div>` : ''}</div>`; }).join('')}</div>`;
   } else {
-    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span><span style="width:32px"></span></div>${list.map(e => `<div class="li${e._syncing ? ' syncing' : ''}${DV.sel === e.path ? ' picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 26)}</div><div class="grow">${(() => { const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${e._syncing ? '同步中…' : fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span><button class="iconbtn sm row-more" type="button" title="更多操作">${icon('more', 15)}</button></div>`).join('')}</div>`;
+    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span><span style="width:32px"></span></div>${list.map(e => `<div class="li${e._syncing ? ' syncing' : ''}${DV.sel === e.path ? ' picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 26)}</div><div class="grow">${(() => { if (found) return `<div class="t ell">${esc(e.label || e.name)}</div><div class="s ell" title="${esc(e.path)}">${esc(placeOf(e.path))}</div>`; const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${e._syncing ? '同步中…' : fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span><button class="iconbtn sm row-more" type="button" title="更多操作">${icon('more', 15)}</button></div>`).join('')}</div>`;
+  }
+  if (DV.reveal && !found) {
+    const n = $$('[data-p]', box).find(x => x.dataset.p === DV.reveal);
+    if (n) { DV.reveal = null; n.scrollIntoView({ block: 'center' }); }
   }
   $$('[data-p]', box).forEach(n => {
-    const e = DV.entries.find(x => x.path === n.dataset.p);
+    const e = list.find(x => x.path === n.dataset.p);
     let lpTimer = null, lpFired = false;
     const more = $('.tile-more, .row-more', n);
     if (more) {
@@ -1367,7 +1440,7 @@ GB.previewImg = (filePath, fileName, fileSize = 0, mtime = '') => {
 };
 
 function openEntry(e) {
-  if (e.dir) go('#/drive/' + encodeURIComponent(e.path));
+  if (e.dir) goFolder(e.path);
   else if (isImg(e.name)) GB.previewImg(e.path, e.name, e.size, e.mtime);
   else download(driveDl(e.path), e.name, e.size);
 }
@@ -1379,6 +1452,7 @@ function entryActions(e) {
     a.push({ icon: 'download', label: '下载', run: () => download(driveDl(e.path), e.name, e.size) });
     a.push({ icon: 'share', label: '分享链接…', run: () => GB.shareFile(e.path, e.name, e.size) });
   }
+  if (searchingAll()) a.push({ icon: 'folder', label: '打开所在文件夹', run: () => goFolder(parentOf(e.path), e.path) });
   if (!e.dir && e.kind === 'archive' && e.job_id) a.push({ icon: 'restore', label: '还原到服务器…', run: () => GB.restore(e.job_id, e.name) });
   if (e.dir && e.job_id) a.push({ icon: 'stack', label: '查看任务', run: () => go('#/jobs/' + e.job_id) });
   if (e.dir && e.agent_id) a.push({ icon: 'server', label: '查看服务器', run: () => go('#/agents/' + e.agent_id) });
@@ -1396,7 +1470,8 @@ async function deleteEntry(e) {
     ? { title: '移入回收站？', body: `<b>${esc(e.label || e.name)}</b> 将被移入回收站（${e.size >= 0 ? bytes(e.size) : '大小未知'}），保留期满前可随时恢复。`, ok: '移入回收站', danger: true }
     : { title: '移入回收站？', body: `<span class="mono">${esc(e.name)}</span><br>${bytes(e.size)} · 保留期满前可在回收站随时恢复。`, ok: '移入回收站', danger: true });
   if (!ok) return;
-  const origDir = DV.path;
+  const origDir = parentOf(e.path); // not always the open folder: it may be a search result
+  dropHit(e.path);
   if (DV.sel === e.path) DV.sel = null;
   DV.entries = DV.entries.filter(x => x.path !== e.path);
   if (DV.cache[origDir]) DV.cache[origDir].entries = DV.cache[origDir].entries.filter(x => x.path !== e.path);
@@ -1410,6 +1485,7 @@ async function deleteEntry(e) {
   }).catch((err) => {
     if (DV.cache[origDir]) DV.cache[origDir].entries = [e, ...DV.cache[origDir].entries];
     if (DV.path === origDir) { DV.entries = [e, ...DV.entries]; drawFiles(true); }
+    if (searchingAll()) runSearch(0);
     toast('移入回收站失败：' + err.message, 'error');
   }).finally(() => setDriveSync(-1));
 }
@@ -1543,6 +1619,7 @@ function openFolderPicker(e, mode) {
       if (DV.cache[dest]) DV.cache[dest].entries = [moved, ...DV.cache[dest].entries.filter(x => x.path !== movedPath)];
       if (DV.path === srcParent) { DV.entries = DV.entries.filter(x => x.path !== e.path); drawFiles(true); }
       else if (DV.path === dest) { DV.entries = [moved, ...DV.entries.filter(x => x.path !== movedPath)]; drawFiles(true); }
+      if (searchingAll()) { dropHit(e.path); drawFiles(true); }
       setDriveSync(1);
       api('POST', '/api/drive/move', { from: e.path, to_dir: dest, dir: !!e.dir }).then(() => {
         moved._syncing = false;
@@ -1554,6 +1631,7 @@ function openFolderPicker(e, mode) {
         if (DV.cache[dest]) DV.cache[dest].entries = DV.cache[dest].entries.filter(x => x.path !== movedPath);
         if (DV.path === srcParent) { DV.entries = [e, ...DV.entries]; drawFiles(true); }
         else if (DV.path === dest) { DV.entries = DV.entries.filter(x => x.path !== movedPath); drawFiles(true); }
+        if (searchingAll()) runSearch(0);
         toast('移动失败：' + err.message, 'error');
       }).finally(() => setDriveSync(-1));
     } else {

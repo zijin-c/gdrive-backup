@@ -49,6 +49,7 @@ type storageInfo struct {
 	Updated    time.Time    `json:"updated"`
 
 	dirs map[string]int64 // total size of every folder, for the file browser
+	tree []driveEntry     // every file and folder, for the search
 }
 
 type driveEntry struct {
@@ -65,8 +66,10 @@ type driveEntry struct {
 }
 
 var (
+	storageScan  sync.Mutex // held during a scan
 	storageMu    sync.Mutex
 	storageCache *storageInfo
+	storageGen   int // counts changes to the drive
 )
 
 func kindOf(name string, dir bool) string {
@@ -211,7 +214,7 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 		}
 	}
 
-	out, err := rcloneRun(ctx, dc, "lsjson", "-R", "--files-only", dc.Remote)
+	out, err := rcloneRun(ctx, dc, "lsjson", "-R", "--no-mimetype", dc.Remote)
 	if err != nil {
 		if !strings.Contains(err.Error(), "directory not found") {
 			info.Error = err.Error()
@@ -223,6 +226,7 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 		Name    string
 		Size    int64
 		ModTime time.Time
+		IsDir   bool
 	}
 	if err := json.Unmarshal(out, &items); err != nil {
 		info.Error = err.Error()
@@ -248,10 +252,14 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 		if strings.HasPrefix(it.Name, ".gbackup-probe") || it.Path == trashFolder || strings.HasPrefix(it.Path, trashFolder+"/") {
 			continue
 		}
+		e := driveEntry{Name: it.Name, Path: it.Path, Dir: it.IsDir, Size: it.Size, ModTime: it.ModTime}
+		s.decorate(&e, agentLbl, jobLbl)
+		info.tree = append(info.tree, e)
+		if e.Dir {
+			continue
+		}
 		info.Backup += it.Size
 		info.Files++
-		e := driveEntry{Name: it.Name, Path: it.Path, Size: it.Size, ModTime: it.ModTime}
-		s.decorate(&e, agentLbl, jobLbl)
 		if e.Kind == "archive" {
 			info.Snapshots++
 			files = append(files, e)
@@ -296,27 +304,38 @@ func (s *Server) computeStorage(ctx context.Context) *storageInfo {
 }
 
 func (s *Server) handleStorage(w http.ResponseWriter, r *http.Request) {
+	since := time.Now()
+	if r.URL.Query().Get("refresh") == "" {
+		since = since.Add(-2 * time.Minute)
+	}
+	writeJSON(w, 200, s.storage(since))
+}
+
+// storage returns a usage scan that began after since, and shares one between everyone who waits.
+func (s *Server) storage(since time.Time) *storageInfo {
+	storageScan.Lock()
+	defer storageScan.Unlock()
 	storageMu.Lock()
-	cached := storageCache
+	cached, gen := storageCache, storageGen
 	storageMu.Unlock()
-	if cached != nil && r.URL.Query().Get("refresh") == "" && time.Since(cached.Updated) < 2*time.Minute {
-		writeJSON(w, 200, cached)
-		return
+	if cached != nil && !cached.Updated.Before(since) {
+		return cached
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	info := s.computeStorage(ctx)
-	if info.Error == "" {
-		storageMu.Lock()
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	if info.Error == "" && gen == storageGen { // else something changed during the scan
 		storageCache = info
-		storageMu.Unlock()
 	}
-	writeJSON(w, 200, info)
+	return info
 }
 
 func invalidateStorage() {
 	storageMu.Lock()
 	storageCache = nil
+	storageGen++
 	storageMu.Unlock()
 	forgetDriveStats()
 }

@@ -837,6 +837,8 @@ svg.i.fill { stroke-width: 0; }
 .ha-acts { display: flex; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 1100px) { .ha-acts { flex-basis: 100%; padding-left: 20px; } }
 .dv-search { width: 190px; }
+.find-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+#dv-q::-webkit-search-decoration { -webkit-appearance: none; }
 .only-m { display: none !important; }
 .ctx-veil { display: none; }
 

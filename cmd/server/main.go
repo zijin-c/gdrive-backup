@@ -194,6 +194,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/settings/ai-models", s.auth(s.handleAIModels))
 	mux.HandleFunc("POST /api/ai/chat", s.auth(s.handleAIChat))
 	mux.HandleFunc("GET /api/storage", s.auth(s.handleStorage))
+	mux.HandleFunc("GET /api/drive/search", s.auth(s.handleDriveSearch))
 	mux.HandleFunc("GET /api/drive/list", s.auth(s.handleDriveList))
 	mux.HandleFunc("GET /api/drive/download", s.auth(s.handleDriveDownload))
 	mux.HandleFunc("GET /api/drive/preview", s.auth(s.handleDrivePreview))
