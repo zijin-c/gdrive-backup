@@ -710,6 +710,15 @@ async function retryPause(n, stopped) {
   while (Date.now() < until && !back && !stopped()) await new Promise(r => setTimeout(r, 250));
   window.removeEventListener('online', on);
 }
+// All files of an upload share these requests, so one that is left alone gets the whole line.
+// Browsers open 6 connections to a server without HTTP/2; one stays free for the rest of the page.
+const UP_REQUESTS = 5;
+async function withSlot(up, fn) {
+  if (up.busy >= UP_REQUESTS) await new Promise(r => up.waiting.push(r)); // takes over the slot
+  else up.busy++;
+  try { return await fn(); }
+  finally { const next = up.waiting.shift(); if (next) next(); else up.busy--; }
+}
 // Every upload request is safe to repeat: whole files are only stored when complete, and the panel
 // recognizes a chunk it already has.
 async function withRetry(up, send) {
@@ -736,22 +745,25 @@ async function sendItem(up, { file: f, dir, name }, folder, onProg) {
   const prog = (off, n) => { live.set(off, n); let t = 0; live.forEach(v => t += v); onProg(t); };
   // A few chunks at once keep the line busy while others wait for an answer. None may run further
   // than that ahead of the oldest open one, because the panel has to keep everything after a gap.
-  const lanes = folder ? 2 : 3, open = new Set();
+  const open = new Set();
   const lane = async () => {
     while (next < f.size && !failed) {
       if (open.size && next - Math.min(...open) >= step * 8) { await new Promise(r => setTimeout(r, 200)); continue; }
       const off = next, end = Math.min(f.size, off + step);
       next = end; open.add(off);
       try {
-        const blob = await readBlob(f.slice(off, end), folder);
-        await withRetry(up, () => { if (failed) throw failed; return sendBlob(up, `${url}/chunk?offset=${off}`, blob, (n) => prog(off, Math.min(n, end - off))); });
+        await withSlot(up, async () => {
+          if (failed) throw failed;
+          const blob = await readBlob(f.slice(off, end), folder);
+          await withRetry(up, () => { if (failed) throw failed; return sendBlob(up, `${url}/chunk?offset=${off}`, blob, (n) => prog(off, Math.min(n, end - off))); });
+        });
         prog(off, end - off);
       } catch (e) { failed ||= e; }
       open.delete(off);
     }
   };
   try {
-    await Promise.all(Array.from({ length: lanes }, lane));
+    await Promise.all(Array.from({ length: 3 }, lane));
     if (failed) throw failed;
     // The panel answers "pending" while Drive is still busy storing the file.
     while ((await withRetry(up, () => callOnce('POST', `${url}/finish?size=${f.size}`))).pending) if (up.cancelled) throw new Error('已取消');
@@ -901,20 +913,34 @@ document.addEventListener('click', (e) => {
   download(a.getAttribute('href'), a.dataset.dl, +a.dataset.size);
 });
 
-// Small files travel together: one request and one trip to Drive for up to 100 of them.
-const BATCH_FILES = 100, BATCH_BYTES = 16 * 1024 * 1024, BATCH_EACH = 4 * 1024 * 1024;
+// Files that need no chunks travel together: one request and one trip to Drive for up to 100 of them.
+const BATCH_FILES = 100, BATCH_BYTES = 16 * 1024 * 1024;
+// Units under way at once, and how many of them may be large files, which take the panel more memory.
+const UP_UNITS = 4, UP_LARGE = 3;
 // The panel unpacks batches to its disk, where a name can have 255 bytes; Drive takes longer ones.
 const batchable = (p) => !p.includes('\\') && p.split('/').every(x => x === x.trim() && x !== '.' && x !== '..' && new TextEncoder().encode(x).length <= 240);
-// [[item, …], …]: batches of small files, and the others on their own.
+// Files to send on their own, the largest first so that none is left over at the end, and batches.
 function uploadUnits(items) {
-  const units = [];
-  let cur = null, size = 0;
+  const single = [], small = [], medium = [];
   for (const it of items) {
-    if (it.file.size > BATCH_EACH || !batchable(joinPath(it.dir, it.name))) { units.push([it]); continue; }
-    if (!cur || cur.length >= BATCH_FILES || size + it.file.size > BATCH_BYTES) { units.push(cur = []); size = 0; }
-    cur.push(it); size += it.file.size;
+    if (items.length === 1 || it.file.size > UP_CHUNK || !batchable(joinPath(it.dir, it.name))) single.push(it);
+    else (it.file.size > 1024 * 1024 ? medium : small).push(it);
   }
-  return units;
+  // Small files get batches of their own, or every larger one in between would cut a batch short.
+  // A few files are split into smaller batches, so that every worker has something to send.
+  const pack = (list) => {
+    const total = list.reduce((n, it) => n + it.file.size, 0), out = [];
+    const maxFiles = Math.min(BATCH_FILES, Math.max(25, Math.ceil(list.length / UP_UNITS)));
+    const maxBytes = Math.min(BATCH_BYTES, Math.max(BATCH_BYTES / 4, total / UP_UNITS / 2));
+    let cur = null, size = 0;
+    for (const it of list) {
+      if (!cur || cur.length >= maxFiles || size + it.file.size > maxBytes) { out.push(cur = []); size = 0; }
+      cur.push(it); size += it.file.size;
+    }
+    return out;
+  };
+  const batches = [...pack(medium), ...pack(small)];
+  return { single: single.sort((a, b) => b.file.size - a.file.size), batches };
 }
 // entries: [{path, blob}] or [{path, dir: true}], relative to the drive's root.
 // Resolves to {path: error} for the files that Drive refused.
@@ -925,7 +951,7 @@ async function sendBatch(up, entries, onProg, onDone) {
   const body = new Blob([len, head, ...entries.filter(e => !e.dir).map(e => e.blob)]);
   const url = '/api/drive/batch/' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
   try {
-    let r = await withRetry(up, () => sendBlob(up, url, body, (n) => onProg(Math.max(0, n - head.length - 4))));
+    let r = await withSlot(up, () => withRetry(up, () => sendBlob(up, url, body, (n) => onProg(Math.max(0, n - head.length - 4)))));
     while (r?.pending) {
       if (up.cancelled) throw new Error('已取消');
       onDone(r.done);
@@ -942,7 +968,7 @@ async function sendBatch(up, entries, onProg, onDone) {
 async function startUpload(items, { dir, dirs = [], folder = false, done }) {
   if (!items.length && !dirs.length) return;
   if (UP) return toast('已有上传正在进行，请等它完成', 'error');
-  const up = UP = { count: items.length, total: items.reduce((n, x) => n + x.file.size, 0), sent: 0, finished: 0, live: new Map(), xhrs: new Set(), retrying: 0, failed: [], current: '', preparing: dirs.length > 0, cancelled: false, stop: false };
+  const up = UP = { count: items.length, total: items.reduce((n, x) => n + x.file.size, 0), sent: 0, finished: 0, live: new Map(), xhrs: new Set(), busy: 0, waiting: [], retrying: 0, failed: [], current: '', preparing: dirs.length > 0, cancelled: false, stop: false };
   drawUpbar();
   let ok = 0, streak = 0, fatal = '';
   try {
@@ -958,7 +984,9 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
     }
   } catch (e) { fatal = '创建文件夹失败：' + e.message; }
   up.preparing = false;
-  const queue = fatal ? [] : uploadUnits(items);
+  const { single, batches } = uploadUnits(fatal ? [] : items);
+  const many = items.length > 1; // failures of several files are listed together at the end
+  let large = 0;
   const sendUnit = async (unit) => {
     const size = unit.reduce((n, it) => n + it.file.size, 0), entries = [], errs = new Map();
     let shown = 0;
@@ -981,17 +1009,23 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
     if (!up.cancelled) {
       errs.forEach((error, it) => up.failed.push({ ...it, error }));
       if (streak >= 8) up.stop = true;
-      if (!folder && errs.size) toast(errs.size === 1 ? `${[...errs.keys()][0].name}：${[...errs.values()][0]}` : `${errs.size} 个文件上传失败：${[...errs.values()][0]}`, 'error');
     }
     up.live.delete(unit);
     up.sent += size;
     show(unit.length);
   };
   const worker = async () => {
-    while (queue.length && !up.cancelled && !up.stop) {
-      const unit = queue.shift(), it = unit[0];
+    while (!up.cancelled && !up.stop) {
+      const it = large < UP_LARGE ? single.shift() : null;
+      if (!it) {
+        const unit = batches.shift();
+        if (!unit) return; // large files that still wait are taken by the workers sending one now
+        up.current = unit[0].name;
+        await sendUnit(unit);
+        continue;
+      }
+      large++;
       up.current = it.name;
-      if (unit.length > 1) { await sendUnit(unit); continue; }
       up.live.set(it, 0);
       drawUpProgress();
       try {
@@ -1001,22 +1035,23 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
         if (!up.cancelled) {
           up.failed.push({ ...it, error: err.message });
           if (++streak >= 8) up.stop = true; // the connection or Drive is down: don't grind through the rest
-          if (!folder) toast(`${it.name}：${err.message}`, 'error');
+          if (!many) toast(`${it.name}：${err.message}`, 'error');
         }
       }
+      large--;
       up.live.delete(it);
       up.sent += it.file.size;
       up.finished++;
       drawUpProgress();
     }
   };
-  await Promise.all(Array.from({ length: folder ? 3 : 1 }, worker));
-  if (!up.cancelled) queue.flat().forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' }));
+  await Promise.all(Array.from({ length: UP_UNITS }, worker));
+  if (!up.cancelled) [...single, ...batches.flat()].forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' }));
   UP = null;
   drawUpbar();
   if (fatal) toast(fatal, 'error');
   else if (up.cancelled) toast(`已取消，${ok} 个文件已经上传`, 'info');
-  else if (folder && up.failed.length) uploadFailures(up.failed, ok, { dir, folder, done });
+  else if (many && up.failed.length) uploadFailures(up.failed, ok, { dir, folder, done });
   else if (ok || !items.length) toast(!items.length ? '文件夹已创建' : ok === 1 ? '文件已上传' : `已上传 ${ok} 个文件`);
   if (ok || dirs.length) {
     const inside = (p) => p === dir || !dir || p.startsWith(dir + '/');
