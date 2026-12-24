@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -35,6 +36,7 @@ type Server struct {
 	st      *Store
 	dataDir string
 	cluster *cluster // nil when this is the only panel
+	upd     updater
 
 	wmu     sync.Mutex
 	wakers  map[string]chan struct{} // agentID -> wake long-poll
@@ -57,7 +59,13 @@ func main() {
 		println(proto.Version)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "build" { // asked by an older panel before it switches to this one
+		fmt.Println(buildCommit)
+		return
+	}
 	dataDir := env("GB_DATA", "./data")
+	startInstalled(dataDir)
+	time.AfterFunc(healthyTime, func() { markHealthy(dataDir) })
 	st, err := OpenStore(dataDir)
 	if err != nil {
 		log.Fatalf("open store: %v", err)
@@ -182,6 +190,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/settings/test-notify", s.auth(s.handleTestNotify))
 	mux.HandleFunc("POST /api/settings/password", s.auth(s.handleChangePassword))
 	mux.HandleFunc("POST /api/settings/test-ai", s.auth(s.handleTestAI))
+	mux.HandleFunc("POST /api/settings/ai-models", s.auth(s.handleAIModels))
 	mux.HandleFunc("POST /api/ai/chat", s.auth(s.handleAIChat))
 	mux.HandleFunc("GET /api/storage", s.auth(s.handleStorage))
 	mux.HandleFunc("GET /api/drive/list", s.auth(s.handleDriveList))
@@ -208,6 +217,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /s/{id}", s.handleSharePage)
 	mux.HandleFunc("GET /s/{id}/download", s.handleShareDownload)
 	mux.HandleFunc("GET /api/public/share/{id}", s.handleShareInfo)
+
+	mux.HandleFunc("GET /api/update", s.auth(s.handleUpdateStatus))
+	mux.HandleFunc("POST /api/update", s.auth(s.handleUpdate))
 
 	// cluster
 	mux.HandleFunc("GET /api/cluster/status", s.auth(s.handleClusterStatus))

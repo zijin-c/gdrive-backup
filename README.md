@@ -147,7 +147,21 @@ systemctl daemon-reload && systemctl enable --now gbackup
 
 **想用同一个域名访问**：用 Cloudflare Tunnel，在每台 VPS 上用同一个 tunnel 令牌各运行一个 `cloudflared`，都指向本机面板。任何一台停机时 Cloudflare 会自动走另一台。
 
-**更新**：重新运行 `deploy.sh`（不用带参数）。先更新备用面板，再更新主面板；主面板重启在 45 秒内完成不会触发切换。
+**更新**：在「设置 → 软件更新」里点一次即可，见下一节。
+
+## 更新
+
+打开「设置 → 软件更新」，点「立即更新」。只需要更新主面板：
+
+1. 主面板从 GitHub 下载编译好的程序，校验后重启到新版本，中断几秒钟，正在运行的备份不受影响
+2. 新版本在主面板上稳定运行约 1 分钟后，备用面板自动更新到同一版本；当时离线的，恢复后再更新
+3. 各服务器的 Agent 在没有任务运行时，从面板下载新程序并重启
+
+新版本连续 3 次没能正常启动时会自动退回旧版本。新程序保存在面板数据目录的 `bin/` 下，不需要给容器 Docker 权限。
+
+**从 1.2.0 或更早的版本升级**：旧版没有这个功能，要手动做最后一次。在每台面板的 VPS 上重新运行 `deploy.sh`（不用带参数，先备用、后主面板），再到每台服务器上重新运行一次 Agent 安装命令。
+
+重新运行 `deploy.sh` 随时可用，它还会更新容器里的系统和 rclone。用 `--build` 在本机编译的面板不支持在界面里更新。
 
 ## AI 助手
 
@@ -158,7 +172,7 @@ systemctl daemon-reload && systemctl enable --now gbackup
 | Anthropic Claude | API Key；模型留空即默认 `claude-opus-5-5`；用代理时填 Base URL |
 | OpenAI 兼容 | API Key、模型名、Base URL（以 `/v1` 结尾）。适用于 DeepSeek（`https://api.deepseek.com/v1`，模型 `deepseek-chat`）、通义千问、Kimi、OpenRouter、OpenAI 等支持 function calling 的接口 |
 
-填完点「测试」。助手能做的：
+填好 API Key 后点开「模型」，会自动列出这个 Key 可用的模型，也可以手动填写。填完点「测试」。助手能做的：
 
 - 查询服务器、任务、运行记录、日志、云端快照、云盘空间占用，浏览在线服务器的目录（只读）
 - 分析失败原因并给出修复命令；运行详情里失败的记录有「让助手分析原因」的链接

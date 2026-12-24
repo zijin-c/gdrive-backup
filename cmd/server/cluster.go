@@ -101,6 +101,9 @@ type nodePing struct {
 	Rev     string `json:"rev"`
 	Version string `json:"version"`
 	Synced  int64  `json:"synced"` // seconds since the last sync, -1 = never
+	Commit  string `json:"commit"` // empty for local builds and before 1.3.0
+	Stamp   int64  `json:"stamp"`
+	Note    string `json:"note"` // about updating
 }
 
 type clusterFile struct {
@@ -357,6 +360,7 @@ func (c *cluster) round() {
 	} else {
 		c.mu.Unlock()
 	}
+	c.s.follow(best)
 
 	c.mu.Lock()
 	if best != nil && best.Term >= c.term {
@@ -699,7 +703,7 @@ func (c *cluster) pingNow() nodePing {
 	c.s.st.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	p := nodePing{URL: c.url, Active: c.active, Term: c.term, Rev: rev, Version: proto.Version, Synced: -1}
+	p := nodePing{URL: c.url, Active: c.active, Term: c.term, Rev: rev, Version: proto.Version, Synced: -1, Commit: buildCommit, Stamp: myStamp(), Note: c.s.upd.note()}
 	if !c.lastSync.IsZero() {
 		p.Synced = int64(time.Since(c.lastSync).Seconds())
 	}

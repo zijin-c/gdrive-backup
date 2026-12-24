@@ -23,20 +23,25 @@ jobs:
           GOOS: linux
         run: |
           mkdir -p out
+          stamp=$(git log -1 --format=%ct)
           for arch in amd64 arm64; do
-            GOARCH=$arch go build -trimpath -ldflags="-s -w" -o cmd/server/dist/gbackup-agent-linux-$arch ./cmd/agent
+            GOARCH=$arch go build -trimpath -buildvcs=false -ldflags="-s -w" -o cmd/server/dist/gbackup-agent-linux-$arch ./cmd/agent
           done
           for arch in amd64 arm64; do
-            GOARCH=$arch go build -trimpath -ldflags="-s -w" -o out/gbackup-server-linux-$arch ./cmd/server
+            GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.buildCommit=$GITHUB_SHA -X main.buildStamp=$stamp" -o out/gbackup-server-linux-$arch ./cmd/server
           done
-          cd out && sha256sum gbackup-server-linux-* > SHA256SUMS
+          (cd out && sha256sum gbackup-server-linux-* > SHA256SUMS)
+          # 面板据此判断有没有新版本
+          jq -n --arg commit "$GITHUB_SHA" --argjson stamp "$stamp" --arg title "$(git log -1 --format=%s)" \
+            --arg version "$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/proto/proto.go)" \
+            '{commit: $commit, stamp: $stamp, version: $version, title: $title}' > out/build.json
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="build-$GITHUB_SHA"
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$tag" out/* --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::7}" --notes "自动编译，供 deploy.sh 下载"
+          gh release create "$tag" out/* --latest --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::7}" --notes "自动编译，供 deploy.sh 下载"
           # 只保留最近 5 个编译版
           gh release list --limit 100 --json tagName,createdAt \
             --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[5:][].tagName' |

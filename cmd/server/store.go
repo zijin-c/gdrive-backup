@@ -44,6 +44,7 @@ type Agent struct {
 	Arch      string    `json:"arch"`
 	Kernel    string    `json:"kernel"`
 	Version   string    `json:"version"`
+	Build     string    `json:"build,omitempty"` // sha256 of the agent program, empty before 1.3.0
 	Rclone    string    `json:"rclone"`
 	Tools     []string  `json:"tools"`
 	IP        string    `json:"ip"`

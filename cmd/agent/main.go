@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gbackup/internal/proto"
@@ -42,6 +43,13 @@ type Agent struct {
 	cfgPath  string
 	srv      *servers
 	tasks    taskLog
+
+	build       string // sha256 of this program
+	managed     bool
+	busy        atomic.Int64 // accepted tasks and requests that are not completely done
+	wantSum     string       // only used by loop, like the next two
+	wantVersion string
+	nextUpdate  time.Time
 }
 
 func usage() {
@@ -84,6 +92,7 @@ func main() {
 		}
 		cfg.Server = strings.TrimRight(cfg.Server, "/")
 		a := &Agent{cfg: cfg, http: &http.Client{Timeout: 60 * time.Second}, work: make(chan proto.Task, 16), instance: rand.Text(), cfgPath: *cfgPath, srv: newServers(cfg)}
+		a.build, a.managed = managed()
 		a.loop()
 	case "install":
 		fs := flag.NewFlagSet("install", flag.ExitOnError)
@@ -158,7 +167,7 @@ func (a *Agent) request(ctx context.Context, server, method, path string, body a
 }
 
 func (a *Agent) hello() error {
-	h := proto.Hello{OS: runtime.GOOS, Arch: runtime.GOARCH, Version: proto.Version, Instance: a.instance}
+	h := proto.Hello{OS: runtime.GOOS, Arch: runtime.GOARCH, Version: proto.Version, Instance: a.instance, Build: a.build}
 	h.Hostname, _ = os.Hostname()
 	if out, err := exec.Command("rclone", "version").Output(); err == nil {
 		f := strings.Fields(string(out))
@@ -188,6 +197,7 @@ func (a *Agent) hello() error {
 		return err
 	}
 	a.learnServers(reply.Servers)
+	a.wantSum, a.wantVersion = reply.AgentSum, reply.ServerVersion
 	return nil
 }
 
@@ -218,6 +228,7 @@ func (a *Agent) loop() {
 			}
 			helloed, lastHello = u, time.Now()
 		}
+		a.selfUpdate()
 		var pr proto.PollResponse
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		err := a.do(ctx, "GET", "/api/agent/poll", nil, &pr)
@@ -238,12 +249,13 @@ func (a *Agent) loop() {
 		for _, t := range pr.Tasks {
 			switch t.Type {
 			case "fs":
-				go a.handleFS(t)
+				a.background(a.handleFS, t)
 			case "inspect":
-				go a.handleInspect(t)
+				a.background(a.handleInspect, t)
 			default:
 				if !a.tasks.known(t.RunID) {
 					a.tasks.start(t.RunID)
+					a.busy.Add(1)
 					a.work <- t
 				}
 			}
@@ -254,7 +266,16 @@ func (a *Agent) loop() {
 func (a *Agent) worker() {
 	for t := range a.work {
 		a.runTask(t)
+		a.busy.Add(-1)
 	}
+}
+
+func (a *Agent) background(f func(proto.Task), t proto.Task) {
+	a.busy.Add(1)
+	go func() {
+		defer a.busy.Add(-1)
+		f(t)
+	}()
 }
 
 // ---------- logging back to the panel ----------

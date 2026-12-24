@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 // MinAgent is the oldest agent that supports everything this panel does. Raise it only when agents
 // have to be updated.
@@ -70,6 +70,7 @@ type Hello struct {
 	Kernel   string   `json:"kernel"`
 	DiskFree int64    `json:"disk_free"`
 	DiskSize int64    `json:"disk_size"`
+	Build    string   `json:"build,omitempty"`    // sha256 of the agent program
 	Instance string   `json:"instance,omitempty"` // random per process, so the server can tell a restart from a periodic hello
 
 	// What this process is running and what it recently finished. Lets a panel that just took over
@@ -80,7 +81,8 @@ type Hello struct {
 
 type HelloReply struct {
 	ServerVersion string   `json:"server_version"`
-	Servers       []string `json:"servers,omitempty"` // all panels of the cluster
+	Servers       []string `json:"servers,omitempty"`   // all panels of the cluster
+	AgentSum      string   `json:"agent_sum,omitempty"` // sha256 of the agent this panel ships for that architecture
 }
 
 // NodeProbe is sent by agents to every panel of a cluster. Standby panels use it to find out

@@ -82,7 +82,7 @@ func (s *Server) handleAgentHello(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	a.Hostname, a.OS, a.Arch, a.Version, a.Rclone, a.Tools, a.Kernel = h.Hostname, h.OS, h.Arch, h.Version, h.Rclone, h.Tools, h.Kernel
-	a.DiskFree, a.DiskSize = h.DiskFree, h.DiskSize
+	a.DiskFree, a.DiskSize, a.Build = h.DiskFree, h.DiskSize, h.Build
 	// Agents say hello every 10 minutes, not only on startup. A new instance id means the process
 	// restarted and whatever it was running is gone; otherwise only give up on runs that went silent
 	// (the task never arrived, or an agent too old to send an instance id restarted).
@@ -118,7 +118,7 @@ func (s *Server) handleAgentHello(w http.ResponseWriter, r *http.Request, id str
 	}
 	s.st.Save()
 	s.st.mu.Unlock()
-	writeJSON(w, 200, proto.HelloReply{ServerVersion: proto.Version, Servers: s.cluster.urls()})
+	writeJSON(w, 200, proto.HelloReply{ServerVersion: proto.Version, Servers: s.cluster.urls(), AgentSum: agentSums()[h.Arch]})
 }
 
 // handleAgentPoll is a long-poll: returns as soon as there is work, or after ~25s.

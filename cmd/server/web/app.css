@@ -228,6 +228,11 @@ svg { display: block; flex-shrink: 0; }
 .combo-menu button:hover .cm-d { color: rgba(255,255,255,.8); }
 .combo-menu button.on { font-weight: 600; color: var(--blue); }
 .combo-menu button.on:hover { color: #fff; }
+.combo-menu .cm-h { display: flex; align-items: center; gap: 8px; padding: 6px 10px 7px; font-size: var(--fs-xs); color: var(--label-3); }
+.combo-menu .cm-h.err { color: var(--red); }
+.combo-menu .cm-h span:not(.spin) { flex: 1; min-width: 0; }
+.combo-menu .cm-h button { width: auto; flex-shrink: 0; padding: 3px 8px; font-size: var(--fs-xs); color: var(--blue); }
+.combo-menu .cm-h button:hover { color: #fff; }
 .combo-menu .cm-n { font-family: var(--mono); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .combo-menu .cm-d { font-size: var(--fs-xs); color: var(--label-3); white-space: nowrap; flex-shrink: 0; }
 .search { position: relative; } .search .inp { padding-left: 34px; height: var(--h); border-radius: 9px; } .search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--label-3); }

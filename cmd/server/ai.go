@@ -421,7 +421,7 @@ const maxAISteps = 10
 // Models that accept the server-side refusal fallback.
 func supportsFallbacks(model string) bool {
 	switch model {
-	case "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5":
+	case "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5":
 		return true
 	}
 	return false

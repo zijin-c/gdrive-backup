@@ -530,6 +530,11 @@ func (s *Server) handleDriveUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	}
+	if !s.upd.uploadStart() {
+		writeErr(w, 503, errRestarting)
+		return
+	}
+	defer s.upd.uploadDone()
 	dest := proto.JoinRemote(dc.Remote, dir, name)
 	cmd := rcloneCmd(r.Context(), dc, "rcat", dest, "--retries", "3", "--drive-chunk-size", "32M")
 	cmd.Stdin = &uploadBody{r.Body, cmd}

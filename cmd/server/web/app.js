@@ -1900,6 +1900,7 @@ async function pageSettings(el) {
       ['notify', '告警通知', 'bell', 'red', !!(s.tg_token || s.webhook)],
       ['ha', '高可用', 'server', 'blue', !!s.cluster],
       ['panel', '面板地址', 'globe', 'green', !!s.public_url],
+      ['update', '软件更新', 'refresh', 'indigo', false],
       ['security', '管理员密码', 'key', 'orange', false],
     ] },
   ];
@@ -1954,6 +1955,10 @@ async function pageSettings(el) {
         <section class="set-sec" id="s-ha">
           <h2>高可用 ${s.cluster ? '<span class="pill green">已启用</span>' : ''}</h2>
           <div class="card pad stack" id="ha"><span class="spin"></span></div>
+        </section>
+        <section class="set-sec" id="s-update">
+          <h2>软件更新</h2>
+          <div class="card pad stack" id="upd"><span class="spin"></span></div>
         </section>
         <section class="set-sec" id="s-enc">
           <h2>数据加密 ${s.has_enc_password ? '<span class="pill green">已开启</span>' : ''}</h2>
@@ -2085,24 +2090,55 @@ async function pageSettings(el) {
     anthropic: [['claude-opus-5-5', '主力推荐'], ['claude-sonnet-5-5', '均衡'], ['claude-haiku-5-5', '轻量快速'], ['claude-fable-5-2', '深度推理']],
     openai_compat: [['deepseek-flash', 'DeepSeek V4.1'], ['deepseek-v4-pro', 'DeepSeek 旗舰'], ['qwen4-max', '通义千问 4'], ['kimi-k3.1-pro', 'Kimi K3.1'], ['kimi-k3.1-pro-highspeed', 'Kimi 极速']],
   };
+  // Models the key can really use, asked once per provider, address and key. Until then: common ones.
+  const found = {};
+  const aiForm = () => ({ ai_provider: prov, ai_base_url: $('#aib').value.trim(), ai_key: $('#aik').value.trim() });
+  const formKey = () => JSON.stringify(aiForm());
+  const detectModels = async (force) => {
+    const f = aiForm(), k = formKey();
+    if (!f.ai_key || (prov === 'openai_compat' && !f.ai_base_url) || (found[k] && !force)) return;
+    found[k] = { busy: true };
+    renderModelMenu(menuFilter);
+    try { found[k] = { list: (await api('POST', '/api/settings/ai-models', f)).models.map(m => [m.id, m.name || '']) }; }
+    catch (e) { found[k] = { err: e.message }; }
+    if ($('#aim-m') && formKey() === k) renderModelMenu(menuFilter);
+  };
+  let menuFilter = '';
   const renderModelMenu = (filter = '') => {
+    menuFilter = filter;
     const cur = $('#aim').value.trim();
     const q = filter.trim().toLowerCase();
-    const list = (MODELS[prov] || []).filter(([m, d]) => !q || m.toLowerCase().includes(q) || d.toLowerCase().includes(q));
+    const st = found[formKey()] || {};
+    const all = st.list?.length ? st.list : MODELS[prov] || [];
+    const list = all.filter(([m, d]) => !q || m.toLowerCase().includes(q) || d.toLowerCase().includes(q));
     const menu = $('#aim-m');
-    if (!list.length) { $('#aim-c').classList.remove('open'); return; }
-    menu.innerHTML = list.map(([m, d]) => `<button type="button" data-m="${esc(m)}" class="${m === cur ? 'on' : ''}"><span class="cm-n">${esc(m)}</span><span class="cm-d">${esc(d)}</span></button>`).join('');
-    $$('button', menu).forEach(b => b.onmousedown = (ev) => { ev.preventDefault(); $('#aim').value = b.dataset.m; $('#aim-c').classList.remove('open'); });
+    const head = st.busy ? '<span class="spin"></span><span>正在识别可用模型…</span>'
+      : st.err ? `<span>${esc(st.err)}</span><button type="button" data-re>重试</button>`
+      : st.list ? `<span>${!st.list.length ? '接口没有返回模型，以下为常用模型' : cur && !q && !all.some(([m]) => m === cur) ? `可用的有 ${all.length} 个，不包含当前填写的模型` : `已识别 ${all.length} 个可用模型`}</span><button type="button" data-re>刷新</button>`
+      : '<span>常用模型，填写 API Key 后自动识别</span>';
+    menu.innerHTML = `<div class="cm-h ${st.err ? 'err' : ''}">${head}</div>` + list.map(([m, d]) => `<button type="button" data-m="${esc(m)}" class="${m === cur ? 'on' : ''}"><span class="cm-n">${esc(m)}</span><span class="cm-d">${esc(d)}</span></button>`).join('');
+    menu.onmousedown = (ev) => ev.preventDefault(); // keep the field focused, or the menu closes
+    $$('[data-m]', menu).forEach(b => b.onclick = () => { $('#aim').value = b.dataset.m; $('#aim-c').classList.remove('open'); });
+    const re = $('[data-re]', menu); if (re) re.onclick = () => detectModels(true);
   };
   const aimC = $('#aim-c'), aimI = $('#aim'), aimB = $('#aim-b');
-  aimI.onfocus = () => { renderModelMenu(''); aimC.classList.add('open'); };
-  aimI.oninput = () => { renderModelMenu(aimI.value); if ($('#aim-m').children.length) aimC.classList.add('open'); };
+  aimI.onfocus = () => { renderModelMenu(''); aimC.classList.add('open'); detectModels(); };
+  aimI.oninput = () => { renderModelMenu(aimI.value); aimC.classList.add('open'); };
+  $('#aik').onchange = $('#aib').onchange = () => detectModels();
   aimI.onblur = () => setTimeout(() => aimC.classList.remove('open'), 120);
   aimI.onkeydown = (e) => { if (e.key === 'Escape') aimC.classList.remove('open'); };
   aimB.onmousedown = (e) => { e.preventDefault(); if (aimC.classList.contains('open')) aimC.classList.remove('open'); else { renderModelMenu(''); aimC.classList.add('open'); aimI.focus(); } };
 
+  // Key, model and address belong to a provider: switching must not carry them over to another one.
+  let drafts = {}, savedProv = aiP;
+  const aSave = async () => { await api('PUT', '/api/settings', aBody()); savedProv = prov; drafts = {}; };
   const setProv = (p, switched) => {
-    const prev = prov;
+    if (switched && p === prov) return;
+    if (switched) {
+      drafts[prov] = ['#aik', '#aim', '#aib'].map(q => $(q).value);
+      const d = drafts[p] || ['', '', PRESET_URLS[p]];
+      ['#aik', '#aim', '#aib'].forEach((q, i) => $(q).value = d[i]);
+    }
     prov = p; $$('#aip button').forEach(x => x.classList.toggle('on', x.dataset.v === p));
     renderModelMenu('');
     $('#aim').placeholder = p === 'openai' ? 'gpt-6.2-sol（默认）' : p === 'anthropic' ? 'claude-opus-5-5（默认）' : '例如 deepseek-flash';
@@ -2113,19 +2149,16 @@ async function pageSettings(el) {
       : p === 'anthropic'
         ? '使用官方 Anthropic SDK，默认模型 claude-opus-5-5；支持的模型会开启服务端拒答回退。'
         : '适用于 DeepSeek、通义千问、Kimi、OpenRouter 等支持 function calling 的 /chat/completions 接口。';
-    const curUrl = $('#aib').value.trim();
-    if (p === 'openai' && (!curUrl || (switched && curUrl === PRESET_URLS[prev]))) {
-      $('#aib').value = PRESET_URLS.openai;
-    } else if (switched && curUrl === PRESET_URLS[prev]) {
-      $('#aib').value = PRESET_URLS[p] || '';
-    }
+    if (p === 'openai' && !$('#aib').value.trim()) $('#aib').value = PRESET_URLS.openai;
   };
   $$('#aip button').forEach(b => b.onclick = () => setProv(b.dataset.v, true));
   setProv(prov, false);
   const aBody = () => ({ ai_provider: prov, ai_key: $('#aik').value, ai_model: $('#aim').value, ai_base_url: $('#aib').value });
-  $('#a-save').onclick = async (e) => { try { await busy(e.currentTarget, () => api('PUT', '/api/settings', aBody())); toast('已保存'); if (S.overview) S.overview.ai_ready = !!$('#aik').value; } catch (err) { toast(err.message, 'error'); } };
+  const aMissing = () => prov !== savedProv && !$('#aik').value.trim() && (toast('请填写这个接口的 API Key', 'error'), $('#aik').focus(), true);
+  $('#a-save').onclick = async (e) => { if (aMissing()) return; try { await busy(e.currentTarget, aSave); toast('已保存'); if (S.overview) S.overview.ai_ready = !!$('#aik').value; } catch (err) { toast(err.message, 'error'); } };
   $('#a-test').onclick = async (e) => {
-    try { await api('PUT', '/api/settings', aBody()); const r = await busy(e.currentTarget, () => api('POST', '/api/settings/test-ai')); if (S.overview) S.overview.ai_ready = true; $('#at').innerHTML = `<div class="note ok">${ficon('check', 16)}<div><b>连接正常</b> · ${esc(r.model)}<br>${esc(r.reply)}</div></div>`; }
+    if (aMissing()) return;
+    try { const btn = e.currentTarget; await aSave(); const r = await busy(btn, () => api('POST', '/api/settings/test-ai')); if (S.overview) S.overview.ai_ready = true; $('#at').innerHTML = `<div class="note ok">${ficon('check', 16)}<div><b>连接正常</b> · ${esc(r.model)}<br>${esc(r.reply)}</div></div>`; }
     catch (err) { $('#at').innerHTML = `<div class="note err">${ficon('alert', 16)}<div><b>测试失败</b><br><span class="mono" style="font-size:var(--fs-xs);word-break:break-all">${esc(err.message)}</span></div></div>`; }
   };
   $('#e-save').onclick = async (e) => {
@@ -2136,6 +2169,7 @@ async function pageSettings(el) {
     try { await busy(e.currentTarget, () => api('PUT', '/api/settings', body)); toast('加密密码已保存'); pageSettings(el); } catch (err) { toast(err.message, 'error'); }
   };
   drawCluster();
+  drawUpdate();
   if (s.cluster) setRefresh(() => { if (!layers.length) drawCluster(); }, 5000, el);
   const nBody = () => ({ tg_token: $('#tg-t').value, tg_chat: $('#tg-c').value, webhook: $('#wh').value, notify_success: $('#n-ok').checked, notify_offline: $('#n-off').checked });
   $('#n-save').onclick = async (e) => { try { await busy(e.currentTarget, () => api('PUT', '/api/settings', nBody())); toast('已保存'); } catch (err) { toast(err.message, 'error'); } };
@@ -2180,10 +2214,10 @@ async function drawCluster() {
     $('#ha-add').onclick = (e) => addNode($('#ha-n').value, e.currentTarget);
     $('#ha-n').onkeydown = (e) => { if (e.key === 'Enter') $('#ha-add').click(); };
   }
-  const ver = c.nodes.find(n => n.self).version;
+  const self = c.nodes.find(n => n.self);
   const fresh = (n) => !n.online && !n.version; // never answered since it was added
   const state = (n) => n.active ? '<span class="pill green">主面板</span>' : n.online ? '<span class="pill blue">备用</span>' : fresh(n) ? '<span class="pill">等待安装</span>' : '<span class="pill red">离线</span>';
-  const sub = (n) => fresh(n) ? '还没有连上：' + esc(n.error) : !n.online ? esc(n.error) : n.active ? '负责调度和所有操作' : (n.synced < 0 ? '还没有同步过' : n.synced < 15 ? '数据已同步' : `上次同步在 ${n.synced} 秒前`) + (n.version !== ver ? ` · 版本 ${esc(n.version)} 与主面板不同，请更新` : '');
+  const sub = (n) => fresh(n) ? '还没有连上：' + esc(n.error) : !n.online ? esc(n.error) : n.active ? '负责调度和所有操作' : (n.synced < 0 ? '还没有同步过' : n.synced < 15 ? '数据已同步' : `上次同步在 ${n.synced} 秒前`) + nodeUpdate(n, self);
   const acts = (n) => n.active ? '' : `<div class="acts ha-acts">${n.online && n.synced >= 0 ? `<button class="btn sm" data-ho="${esc(n.url)}">设为主面板</button>` : ''}${!n.online ? `<button class="btn sm" data-cmd="${esc(n.url)}">安装命令</button>` : ''}<button class="btn sm" data-rm="${esc(n.url)}">移除</button></div>`;
   const html = c.nodes.map(n => `<div class="li ha-li"><span class="dot ${n.online ? 'on' : 'off'}"></span><div class="grow" style="min-width:0"><div class="t ell mono" style="font-size:var(--fs-sm)">${esc(n.url)}</div><div class="s">${sub(n)}</div></div><div class="end">${state(n)}</div>${acts(n)}</div>`).join('');
   const l = $('#ha-l');
@@ -2200,6 +2234,66 @@ async function drawCluster() {
     try { await busy(b, () => api('POST', '/api/cluster/nodes/remove', { url: b.dataset.rm })); toast('已移除'); $('#ha-o').innerHTML = ''; drawCluster(); }
     catch (e) { toast(e.message, 'error'); }
   });
+}
+// how a standby's build relates to the one of the active panel
+function nodeUpdate(n, self) {
+  if (n.note) return ' · ' + esc(n.note);
+  if (n.commit && self.commit) return n.commit === self.commit ? '' : n.stamp < self.stamp ? ' · 约 1 分钟后自动更新到主面板的版本' : ' · 版本比主面板新';
+  return n.version !== self.version ? ` · 版本 ${esc(n.version)} 与主面板不同，请在那台 VPS 上重新运行 deploy.sh` : '';
+}
+const UPDATE_CMD = 'curl -fsSL https://raw.githubusercontent.com/zijin-c/gdrive-backup/main/deploy.sh | $(command -v sudo) bash';
+async function drawUpdate(check = '') {
+  const box = $('#upd'); if (!box) return;
+  let u, c;
+  try { [u, c] = await Promise.all([GET('/api/update' + check), GET('/api/cluster/status')]); }
+  catch (e) { box.innerHTML = `<div class="note err">${ficon('alert', 16)}<div>${esc(e.message)}</div></div>`; return; }
+  if (!box.isConnected) return;
+  const day = (t) => t ? fmt(new Date(t * 1000).toISOString()) : '';
+  const line = (t, s, end) => `<div class="li"><div class="grow" style="min-width:0"><div class="t ell">${t}</div><div class="s">${s}</div></div><div class="end">${end}</div></div>`;
+  const pill = (cls, t) => `<span class="pill ${cls}">${t}</span>`;
+  const self = c.enabled && c.nodes.find(n => n.self);
+  const rows = c.enabled ? c.nodes.filter(n => !n.self).map(n => {
+    const note = nodeUpdate(n, self).replace(/^ · /, '');
+    return line(esc(n.url), n.online ? note || '与主面板版本相同' : '离线，恢复后自动更新', !n.online ? pill('', '离线') : note ? pill('orange', '未同步') : pill('green', '最新'));
+  }) : [];
+  const AG = { ok: ['green', '最新', 'Agent 是最新的'], pending: ['orange', '等待更新', '空闲时自动更新'], manual: ['orange', '需要重装', '旧版 Agent 不会自动更新，请重新运行一次安装命令'] };
+  const ags = u.agents.map(a => { const [cls, t, d] = AG[a.state]; return line(esc(a.name), a.online || a.state === 'manual' ? d : a.state === 'ok' ? d : '离线，上线后自动更新', pill(cls, t)); });
+  const list = (rs) => `<div class="list" style="box-shadow:0 0 0 .5px var(--sep-2)">${rs.join('')}</div>`;
+  const busyNow = !!u.phase;
+  box.innerHTML = `<div class="small muted">更新主面板后，备用面板会在约 1 分钟后跟着更新，各服务器的 Agent 在没有任务运行时自动更新。配置、数据和备份都会保留。</div>
+    <div><div style="font-weight:600">当前版本 ${esc(u.version)}${u.commit ? ` <span class="faint mono small">${esc(u.commit.slice(0, 7))}</span>` : ''}</div>${u.stamp ? `<div class="small muted">${day(u.stamp)}</div>` : ''}</div>
+    ${!u.supported ? `<div class="note warn">${ficon('alert', 16)}<div>这台面板是在本机编译的，不能在这里更新。在 VPS 上运行一次下面的命令，以后就可以了。</div></div>${codeBlock('更新命令', UPDATE_CMD, 0)}`
+    : u.newer ? `<div class="note ${u.bad === u.latest.commit ? 'warn' : 'ok'}">${ficon(u.bad === u.latest.commit ? 'alert' : 'check', 16)}<div><b>${u.bad === u.latest.commit ? '这个版本上次没能正常启动，已退回旧版本' : '有新版本'}</b> ${esc(u.latest.version)} · ${day(u.latest.stamp)}<br>${esc(u.latest.title)}</div></div>` : u.latest ? '<div class="small muted">已经是最新版本。</div>' : ''}
+    ${u.check_error || u.error ? `<div class="note err">${ficon('alert', 16)}<div>${esc(u.check_error || '上次更新失败：' + u.error)}</div></div>` : ''}
+    ${u.supported ? `<div class="row">${u.newer || busyNow ? `<button class="btn pri" id="upd-go" ${busyNow ? 'disabled' : ''}>${busyNow ? (u.phase === 'download' ? '正在下载…' : '正在重启…') : '立即更新'}</button>` : ''}<button class="btn" id="upd-check" ${busyNow ? 'disabled' : ''}>检查更新</button></div>` : ''}
+    ${rows.length ? `<div class="field"><label>备用面板</label>${list(rows)}</div>` : ''}
+    ${ags.length ? `<div class="field"><label>服务器 Agent</label>${list(ags)}</div>` : ''}`;
+  $$('[data-cp]', box).forEach(b => b.onclick = () => copyText(UPDATE_CMD));
+  if ($('#upd-check')) $('#upd-check').onclick = (e) => busy(e.currentTarget, () => drawUpdate('?check=1'));
+  if ($('#upd-go')) $('#upd-go').onclick = async (e) => {
+    if (UP) return toast('有文件正在上传，请等它完成', 'error');
+    const btn = e.currentTarget;
+    if (!await confirmDlg({ title: '更新到最新版本？', body: '面板会重启几秒钟。正在运行的备份不受影响，备用面板和 Agent 随后自动更新。', ok: '更新' })) return;
+    try { await busy(btn, () => api('POST', '/api/update')); } catch (err) { return toast(err.message, 'error'); }
+    drawUpdate('?check=0'); watchUpdate(u.commit);
+  };
+  if (busyNow) watchUpdate(u.commit);
+}
+// Waits until the panel answers with another build. It is unreachable for a moment in between.
+let updWatch = false;
+async function watchUpdate(from) {
+  if (updWatch) return;
+  updWatch = true;
+  let phase = null;
+  while ($('#upd')) {
+    await new Promise(r => setTimeout(r, 2000));
+    let u;
+    try { u = await GET('/api/update?check=0'); } catch (e) { if (!S.me) break; continue; }
+    if (u.commit !== from) { toast('更新完成'); setTimeout(() => location.reload(), 1200); break; }
+    if (u.phase !== phase) { phase = u.phase; drawUpdate('?check=0'); }
+    if (!u.phase) break; // failed, the page shows why
+  }
+  updWatch = false;
 }
 async function addNode(url, btn) {
   url = cleanURL(url);

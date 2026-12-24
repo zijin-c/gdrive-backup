@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p cmd/server/dist && \
     for arch in amd64 arm64; do \
-      GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w" \
+      GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false -ldflags="-s -w" \
         -o cmd/server/dist/gbackup-agent-linux-$arch ./cmd/agent || exit 1; \
     done
 COPY cmd/server ./cmd/server

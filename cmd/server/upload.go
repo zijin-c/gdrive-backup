@@ -91,6 +91,10 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.upd.uploadStart() {
+		writeErr(w, 503, errRestarting)
+		return
+	}
 	dest := proto.JoinRemote(dc.Remote, dir, name)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	pr, pw := io.Pipe()
@@ -99,6 +103,7 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	if err := cmd.Start(); err != nil {
+		s.upd.uploadDone()
 		cancel()
 		pr.Close()
 		pw.Close()
@@ -109,6 +114,7 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 	done := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
+		s.upd.uploadDone()
 		pr.Close()
 		if err != nil {
 			var lines []string
