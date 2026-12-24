@@ -67,6 +67,10 @@ func removeUploadParts() {
 	for _, f := range old {
 		os.Remove(f)
 	}
+	old, _ = filepath.Glob(filepath.Join(os.TempDir(), batchPart))
+	for _, d := range old {
+		os.RemoveAll(d)
+	}
 }
 
 func (u *uploadSession) touch() {

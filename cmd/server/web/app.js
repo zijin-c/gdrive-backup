@@ -684,7 +684,7 @@ function sendBlob(up, url, blob, onProg) {
     xhr.withCredentials = true;
     xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProg(ev.loaded); };
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      if (xhr.status >= 200 && xhr.status < 300) { let d = null; try { d = JSON.parse(xhr.responseText); } catch (e) {} return resolve(d); }
       if (xhr.status === 401) { up.stop = true; showLogin(); return reject(new Error('请先登录')); }
       if (xhr.status === 413) return reject(new Error('分片超过网关请求大小限制'));
       let msg = `上传失败（${xhr.status}）`;
@@ -754,15 +754,15 @@ async function sendItem(up, { file: f, dir, name }, folder, onProg) {
     await Promise.all(Array.from({ length: lanes }, lane));
     if (failed) throw failed;
     // The panel answers "pending" while Drive is still busy storing the file.
-    while ((await withRetry(up, () => postFinish(`${url}/finish?size=${f.size}`))).pending) if (up.cancelled) throw new Error('已取消');
+    while ((await withRetry(up, () => callOnce('POST', `${url}/finish?size=${f.size}`))).pending) if (up.cancelled) throw new Error('已取消');
   } catch (err) {
     api('DELETE', url).catch(() => {});
     throw err;
   }
 }
-async function postFinish(url) {
+async function callOnce(method, url) {
   let r;
-  try { r = await fetch(url, { method: 'POST', credentials: 'same-origin' }); }
+  try { r = await fetch(url, { method, credentials: 'same-origin' }); }
   catch (e) { throw Object.assign(new Error('网络中断，上传失败'), { network: true }); }
   const d = await r.json().catch(() => null);
   if (r.ok && d) return d;
@@ -901,6 +901,43 @@ document.addEventListener('click', (e) => {
   download(a.getAttribute('href'), a.dataset.dl, +a.dataset.size);
 });
 
+// Small files travel together: one request and one trip to Drive for up to 100 of them.
+const BATCH_FILES = 100, BATCH_BYTES = 16 * 1024 * 1024, BATCH_EACH = 4 * 1024 * 1024;
+// The panel unpacks batches to its disk, where a name can have 255 bytes; Drive takes longer ones.
+const batchable = (p) => !p.includes('\\') && p.split('/').every(x => x === x.trim() && x !== '.' && x !== '..' && new TextEncoder().encode(x).length <= 240);
+// [[item, …], …]: batches of small files, and the others on their own.
+function uploadUnits(items) {
+  const units = [];
+  let cur = null, size = 0;
+  for (const it of items) {
+    if (it.file.size > BATCH_EACH || !batchable(joinPath(it.dir, it.name))) { units.push([it]); continue; }
+    if (!cur || cur.length >= BATCH_FILES || size + it.file.size > BATCH_BYTES) { units.push(cur = []); size = 0; }
+    cur.push(it); size += it.file.size;
+  }
+  return units;
+}
+// entries: [{path, blob}] or [{path, dir: true}], relative to the drive's root.
+// Resolves to {path: error} for the files that Drive refused.
+async function sendBatch(up, entries, onProg, onDone) {
+  const head = new TextEncoder().encode(JSON.stringify(entries.map(e => e.dir ? { path: e.path, dir: true } : { path: e.path, size: e.blob.size })));
+  const len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, head.length);
+  const body = new Blob([len, head, ...entries.filter(e => !e.dir).map(e => e.blob)]);
+  const url = '/api/drive/batch/' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+  try {
+    let r = await withRetry(up, () => sendBlob(up, url, body, (n) => onProg(Math.max(0, n - head.length - 4))));
+    while (r?.pending) {
+      if (up.cancelled) throw new Error('已取消');
+      onDone(r.done);
+      r = await withRetry(up, () => callOnce('GET', url));
+    }
+    return r?.failed || {};
+  } catch (e) {
+    if (up.cancelled) api('DELETE', url).catch(() => {});
+    throw e;
+  }
+}
+
 // items: [{file, dir, name}]; dirs: folders to create first. `folder` marks a folder upload.
 async function startUpload(items, { dir, dirs = [], folder = false, done }) {
   if (!items.length && !dirs.length) return;
@@ -911,18 +948,50 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
   try {
     // One at a time and before any file: Drive allows two folders with the same name, so parallel
     // uploads that each create a missing parent would split the content between duplicates.
+    const together = dirs.filter(batchable);
+    if (together.length) await sendBatch(up, together.map(path => ({ path, dir: true })), () => {}, () => {});
     for (const d of dirs) {
       if (up.cancelled) break;
+      if (batchable(d)) continue;
       const i = d.lastIndexOf('/');
       await api('POST', '/api/drive/mkdir', { path: i < 0 ? '' : d.slice(0, i), name: d.slice(i + 1) });
     }
   } catch (e) { fatal = '创建文件夹失败：' + e.message; }
   up.preparing = false;
-  const queue = fatal ? [] : [...items];
+  const queue = fatal ? [] : uploadUnits(items);
+  const sendUnit = async (unit) => {
+    const size = unit.reduce((n, it) => n + it.file.size, 0), entries = [], errs = new Map();
+    let shown = 0;
+    const show = (n) => { up.finished += n - shown; shown = n; drawUpProgress(); };
+    up.live.set(unit, 0);
+    drawUpProgress();
+    for (const it of unit) {
+      try { entries.push({ path: joinPath(it.dir, it.name), blob: await readBlob(it.file, folder) }); }
+      catch (e) { errs.set(it, e.message); }
+    }
+    try {
+      const bad = entries.length ? await sendBatch(up, entries, (n) => { up.live.set(unit, Math.min(n, size)); drawUpProgress(); }, (n) => show(Math.min(n, unit.length - 1))) : {};
+      unit.forEach(it => { const m = bad[joinPath(it.dir, it.name)]; if (m) errs.set(it, m); });
+      if (errs.size < unit.length) streak = 0;
+    } catch (err) {
+      unit.forEach(it => errs.has(it) || errs.set(it, err.message));
+      streak += 3; // three batches in a row stop the upload
+    }
+    ok += unit.length - errs.size;
+    if (!up.cancelled) {
+      errs.forEach((error, it) => up.failed.push({ ...it, error }));
+      if (streak >= 8) up.stop = true;
+      if (!folder && errs.size) toast(errs.size === 1 ? `${[...errs.keys()][0].name}：${[...errs.values()][0]}` : `${errs.size} 个文件上传失败：${[...errs.values()][0]}`, 'error');
+    }
+    up.live.delete(unit);
+    up.sent += size;
+    show(unit.length);
+  };
   const worker = async () => {
     while (queue.length && !up.cancelled && !up.stop) {
-      const it = queue.shift();
+      const unit = queue.shift(), it = unit[0];
       up.current = it.name;
+      if (unit.length > 1) { await sendUnit(unit); continue; }
       up.live.set(it, 0);
       drawUpProgress();
       try {
@@ -941,9 +1010,8 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
       drawUpProgress();
     }
   };
-  // Every small file costs a round trip to Drive, so folders go a few files at a time.
   await Promise.all(Array.from({ length: folder ? 3 : 1 }, worker));
-  if (!up.cancelled) queue.forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' }));
+  if (!up.cancelled) queue.flat().forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' }));
   UP = null;
   drawUpbar();
   if (fatal) toast(fatal, 'error');
@@ -1002,7 +1070,7 @@ async function confirmFolderUpload({ files, dirs, errors }, dir, done) {
   const total = files.reduce((n, f) => n + f.file.size, 0);
   const notes = [`共 ${files.length} 个文件，${bytes(total)}，上传到「${esc(joinPath(S.storage?.root || 'GBackup', dir))}」。`];
   if (clash.length) notes.push(`<b>这里已经有「${esc(clash.slice(0, 3).join('」「'))}」${clash.length > 3 ? ` 等 ${clash.length} 项` : ''}</b>：内容会合并，同名文件会被覆盖，云端多出来的文件会保留。`);
-  if (files.length > 500) notes.push('文件较多，逐个上传会比较慢，压缩成一个 zip 再传会快很多。');
+  if (files.length > 500) notes.push('文件较多，小文件会打包上传，但 Google 对每秒新建的文件数有限制；不需要在线单独查看的话，压缩成一个 zip 再传最快。');
   if (errors) notes.push(`<b>有 ${errors} 个文件或文件夹无法读取，不会上传。</b>`);
   notes.push('上传期间请不要关闭或刷新这个页面。');
   if (!await confirmDlg({ title: tops.length === 1 ? `上传「${esc(tops[0])}」？` : `上传 ${tops.length} 个项目？`, body: notes.join('<br><br>'), ok: '开始上传' })) return;
