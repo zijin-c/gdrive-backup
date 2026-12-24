@@ -120,6 +120,7 @@ type TrashItem struct {
 	Size      int64     `json:"size"`
 	DeletedAt time.Time `json:"deleted_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	Replaced  bool      `json:"replaced,omitempty"` // by a file of the same name
 }
 
 type State struct {

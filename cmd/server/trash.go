@@ -36,6 +36,36 @@ func imageContentType(name string) string {
 	return ""
 }
 
+// viewContentType is for the other files that a browser can show. Everything readable is sent as
+// plain text, so that a page or script from the drive never runs.
+func viewContentType(name string) string {
+	switch ext := strings.ToLower(path.Ext(name)); ext {
+	case ".pdf":
+		return "application/pdf"
+	case ".mp4", ".m4v", ".mov": // most .mov files play when announced like this
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".ogv":
+		return "video/ogg"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".m4a", ".aac":
+		return "audio/mp4"
+	case ".wav":
+		return "audio/wav"
+	case ".ogg", ".oga", ".opus":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	case ".txt", ".log", ".md", ".csv", ".tsv", ".json", ".yml", ".yaml", ".xml", ".ini", ".conf", ".cfg", ".toml", ".env",
+		".properties", ".sh", ".bat", ".ps1", ".py", ".js", ".ts", ".go", ".php", ".java", ".c", ".h", ".cpp", ".rs", ".rb",
+		".sql", ".css", ".html", ".htm", ".vue", ".srt", ".vtt", ".sha256", ".service":
+		return "text/plain"
+	}
+	return ""
+}
+
 // setImageHeaders also stops scripts inside an SVG from running with the panel's origin.
 func setImageHeaders(w http.ResponseWriter, contentType string) {
 	w.Header().Set("Content-Type", contentType)
@@ -68,101 +98,6 @@ func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"items": items, "trash_days": days})
-}
-
-func (s *Server) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	s.st.mu.Lock()
-	var item *TrashItem
-	for _, it := range s.st.S.Trash {
-		if it.ID == id {
-			item = it
-			break
-		}
-	}
-	s.st.mu.Unlock()
-	if item == nil {
-		writeErr(w, 404, "回收站中找不到该项目")
-		return
-	}
-	dc, err := s.driveConf()
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	src := proto.JoinRemote(dc.Remote, item.TrashPath)
-	dst := proto.JoinRemote(dc.Remote, item.OrigPath)
-	if item.Dir {
-		if _, err := rcloneRun(ctx, dc, "move", src, dst); err != nil {
-			writeErr(w, 400, "恢复失败："+err.Error())
-			return
-		}
-	} else {
-		if _, err := rcloneRun(ctx, dc, "moveto", src, dst); err != nil {
-			writeErr(w, 400, "恢复失败："+err.Error())
-			return
-		}
-		// restore companion .sha256 if present
-		rcloneRun(ctx, dc, "moveto", src+".sha256", dst+".sha256")
-	}
-	// clean up empty wrapper folder .trash/<id>
-	rcloneRun(ctx, dc, "purge", proto.JoinRemote(dc.Remote, trashFolder, item.ID))
-
-	s.st.mu.Lock()
-	kept := s.st.S.Trash[:0]
-	for _, it := range s.st.S.Trash {
-		if it.ID != id {
-			kept = append(kept, it)
-		}
-	}
-	s.st.S.Trash = kept
-	s.st.Save()
-	s.st.mu.Unlock()
-	invalidateStorage()
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleDeleteTrash(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	s.st.mu.Lock()
-	var item *TrashItem
-	for _, it := range s.st.S.Trash {
-		if it.ID == id {
-			item = it
-			break
-		}
-	}
-	s.st.mu.Unlock()
-	if item == nil {
-		writeErr(w, 404, "项目不存在")
-		return
-	}
-	dc, err := s.driveConf()
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	if err := purgeTrash(ctx, dc, item.ID); err != nil {
-		writeErr(w, 400, "删除失败："+err.Error())
-		return
-	}
-
-	s.st.mu.Lock()
-	kept := s.st.S.Trash[:0]
-	for _, it := range s.st.S.Trash {
-		if it.ID != id {
-			kept = append(kept, it)
-		}
-	}
-	s.st.S.Trash = kept
-	s.st.Save()
-	s.st.mu.Unlock()
-	invalidateStorage()
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
@@ -219,7 +154,7 @@ func (s *Server) purgeExpiredTrash() {
 	done := map[string]bool{}
 	for _, it := range expired {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		err := purgeTrash(ctx, dc, it.ID)
+		err := s.purgeItem(ctx, dc, it)
 		cancel()
 		if err != nil {
 			log.Printf("trash purge %s: %v", it.ID, err)

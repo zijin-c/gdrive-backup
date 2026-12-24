@@ -196,10 +196,16 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, errRestarting)
 		return
 	}
+	at, done, err := s.uploadTarget(r.Context(), dc, path.Join(dir, name))
+	if err != nil {
+		s.upd.uploadDone()
+		writeErr(w, 400, "上传失败："+err.Error())
+		return
+	}
 	// Slow lines may need many hours; watch ends uploads that have stopped moving.
 	ctx, cancel := context.WithTimeout(context.Background(), 48*time.Hour)
 	pr, pw := io.Pipe()
-	cmd := rcloneCmd(ctx, dc, "rcat", proto.JoinRemote(dc.Remote, dir, name), "--retries", "3", "--drive-chunk-size", "32M")
+	cmd := rcloneCmd(ctx, dc, "rcat", proto.JoinRemote(dc.Remote, at), "--retries", "3", "--drive-chunk-size", "32M")
 	cmd.Stdin = &uploadBody{pr, cmd}
 	var errb strings.Builder
 	cmd.Stderr = &errb
@@ -216,7 +222,6 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 	u.cond = sync.NewCond(&u.mu)
 	go func() {
 		err := cmd.Wait()
-		s.upd.uploadDone()
 		pr.Close()
 		if err != nil {
 			var lines []string
@@ -229,6 +234,8 @@ func (s *Server) handleDriveUploadInit(w http.ResponseWriter, r *http.Request) {
 				err = errors.New(truncTailUTF8(strings.Join(lines, "\n"), 400))
 			}
 		}
+		err = done(err)
+		s.upd.uploadDone()
 		u.mu.Lock()
 		u.exitErr = err
 		u.mu.Unlock()

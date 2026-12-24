@@ -541,7 +541,8 @@ func (s *Server) handleDrivePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ct := imageContentType(path.Base(p))
-	if ct == "" {
+	other := viewContentType(path.Base(p))
+	if ct == "" && other == "" {
 		writeErr(w, 400, "不支持预览此文件类型")
 		return
 	}
@@ -550,74 +551,19 @@ func (s *Server) handleDrivePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	}
+	if ct == "" { // these are read in parts
+		w.Header().Set("Content-Type", other)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", "inline; filename*=UTF-8''"+url.PathEscape(path.Base(p)))
+		if other != "application/pdf" { // browsers don't show a sandboxed PDF
+			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; media-src 'self'")
+		}
+		s.serveDriveFile(w, r, dc, p)
+		return
+	}
 	setImageHeaders(w, ct)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	s.streamFile(w, r, dc, p)
-}
-
-func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Path string `json:"path"`
-		Dir  bool   `json:"dir"`
-		Size int64  `json:"size"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	p, err := cleanDrivePath(req.Path)
-	if err != nil || p == "" || p == trashFolder || strings.HasPrefix(p, trashFolder+"/") {
-		writeErr(w, 400, "非法路径")
-		return
-	}
-	dc, err := s.driveConf()
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	id := newID(6)
-	name := path.Base(p)
-	trashRel := path.Join(trashFolder, id, name)
-	src := proto.JoinRemote(dc.Remote, p)
-	dst := proto.JoinRemote(dc.Remote, trashRel)
-	isDir := req.Dir
-	if isDir {
-		if _, err := rcloneRun(ctx, dc, "move", src, dst); err != nil {
-			writeErr(w, 400, "移入回收站失败："+err.Error())
-			return
-		}
-	} else {
-		if _, err := rcloneRun(ctx, dc, "moveto", src, dst); err != nil {
-			// fallback if caller didn't pass Dir=true for a folder
-			if _, err2 := rcloneRun(ctx, dc, "move", src, dst); err2 != nil {
-				writeErr(w, 400, "移入回收站失败："+err.Error())
-				return
-			}
-			isDir = true
-		} else if !strings.HasSuffix(p, ".sha256") {
-			rcloneRun(ctx, dc, "moveto", src+".sha256", dst+".sha256")
-		}
-	}
-	forgetEntry(p)
-	s.st.mu.Lock()
-	days := s.trashDaysLocked()
-	now := time.Now()
-	s.st.S.Trash = append(s.st.S.Trash, &TrashItem{
-		ID:        id,
-		OrigPath:  p,
-		TrashPath: trashRel,
-		Name:      name,
-		Dir:       isDir,
-		Size:      req.Size,
-		DeletedAt: now,
-		ExpiresAt: now.AddDate(0, 0, days),
-	})
-	s.st.Save()
-	s.st.mu.Unlock()
-	invalidateStorage()
-	writeJSON(w, 200, map[string]any{"ok": true, "trash_days": days})
 }
 
 func (s *Server) handleDriveUpload(w http.ResponseWriter, r *http.Request) {
@@ -641,12 +587,16 @@ func (s *Server) handleDriveUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.upd.uploadDone()
-	dest := proto.JoinRemote(dc.Remote, dir, name)
-	cmd := rcloneCmd(r.Context(), dc, "rcat", dest, "--retries", "3", "--drive-chunk-size", "32M")
+	at, done, err := s.uploadTarget(r.Context(), dc, path.Join(dir, name))
+	if err != nil {
+		writeErr(w, 400, "上传失败："+err.Error())
+		return
+	}
+	cmd := rcloneCmd(r.Context(), dc, "rcat", proto.JoinRemote(dc.Remote, at), "--retries", "3", "--drive-chunk-size", "32M")
 	cmd.Stdin = &uploadBody{r.Body, cmd}
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
-	if err := cmd.Run(); err != nil {
+	if err := done(cmd.Run()); err != nil {
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
 			msg = err.Error()
@@ -690,144 +640,4 @@ func (s *Server) handleDriveMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	invalidateStorage()
 	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func copyName(name string, isDir bool) string {
-	if isDir {
-		return name + " (副本)"
-	}
-	for _, suf := range []string{".tar.zst.enc", ".tar.gz.enc", ".tar.zst", ".tar.gz"} {
-		if strings.HasSuffix(strings.ToLower(name), suf) {
-			return name[:len(name)-len(suf)] + " (副本)" + name[len(name)-len(suf):]
-		}
-	}
-	ext := path.Ext(name)
-	if ext != "" && ext != name {
-		return name[:len(name)-len(ext)] + " (副本)" + ext
-	}
-	return name + " (副本)"
-}
-
-func (s *Server) handleDriveMove(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		From  string `json:"from"`
-		ToDir string `json:"to_dir"`
-		Dir   bool   `json:"dir"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	from, err := cleanDrivePath(req.From)
-	if err != nil || from == "" || from == trashFolder || strings.HasPrefix(from, trashFolder+"/") {
-		writeErr(w, 400, "非法源路径")
-		return
-	}
-	toDir, err := cleanDrivePath(req.ToDir)
-	if err != nil || toDir == trashFolder || strings.HasPrefix(toDir, trashFolder+"/") {
-		writeErr(w, 400, "非法目标路径")
-		return
-	}
-	srcParent := path.Dir(from)
-	if srcParent == "." {
-		srcParent = ""
-	}
-	if srcParent == toDir {
-		writeErr(w, 400, "已在目标文件夹中")
-		return
-	}
-	if req.Dir && (toDir == from || strings.HasPrefix(toDir, from+"/")) {
-		writeErr(w, 400, "不能将文件夹移动到自身或其子文件夹中")
-		return
-	}
-	dc, err := s.driveConf()
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-	defer cancel()
-	dstRel := path.Join(toDir, path.Base(from))
-	src := proto.JoinRemote(dc.Remote, from)
-	dst := proto.JoinRemote(dc.Remote, dstRel)
-	if req.Dir {
-		if _, err := rcloneRun(ctx, dc, "move", src, dst, "--delete-empty-src-dirs"); err != nil {
-			writeErr(w, 400, "移动失败："+err.Error())
-			return
-		}
-		rcloneRun(ctx, dc, "mkdir", dst)
-		rcloneRun(ctx, dc, "rmdir", src)
-	} else {
-		if _, err := rcloneRun(ctx, dc, "moveto", src, dst); err != nil {
-			writeErr(w, 400, "移动失败："+err.Error())
-			return
-		}
-		if !strings.HasSuffix(from, ".sha256") {
-			rcloneRun(ctx, dc, "moveto", src+".sha256", dst+".sha256")
-		}
-	}
-	forgetEntry(from)
-	invalidateStorage()
-	writeJSON(w, 200, map[string]any{"ok": true, "path": dstRel})
-}
-
-func (s *Server) handleDriveCopy(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		From  string `json:"from"`
-		ToDir string `json:"to_dir"`
-		Dir   bool   `json:"dir"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	from, err := cleanDrivePath(req.From)
-	if err != nil || from == "" || from == trashFolder || strings.HasPrefix(from, trashFolder+"/") {
-		writeErr(w, 400, "非法源路径")
-		return
-	}
-	toDir, err := cleanDrivePath(req.ToDir)
-	if err != nil || toDir == trashFolder || strings.HasPrefix(toDir, trashFolder+"/") {
-		writeErr(w, 400, "非法目标路径")
-		return
-	}
-	if req.Dir && (toDir == from || strings.HasPrefix(toDir, from+"/")) {
-		writeErr(w, 400, "不能将文件夹复制到自身或其子文件夹中")
-		return
-	}
-	dc, err := s.driveConf()
-	if err != nil {
-		writeErr(w, 409, err.Error())
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-	defer cancel()
-	srcParent := path.Dir(from)
-	if srcParent == "." {
-		srcParent = ""
-	}
-	name := path.Base(from)
-	if srcParent == toDir {
-		name = copyName(name, req.Dir)
-	}
-	dstRel := path.Join(toDir, name)
-	src := proto.JoinRemote(dc.Remote, from)
-	dst := proto.JoinRemote(dc.Remote, dstRel)
-	if req.Dir {
-		if _, err := rcloneRun(ctx, dc, "copy", src, dst); err != nil {
-			writeErr(w, 400, "复制失败："+err.Error())
-			return
-		}
-		rcloneRun(ctx, dc, "mkdir", dst)
-	} else {
-		if _, err := rcloneRun(ctx, dc, "copyto", src, dst); err != nil {
-			writeErr(w, 400, "复制失败："+err.Error())
-			return
-		}
-		if !strings.HasSuffix(from, ".sha256") {
-			rcloneRun(ctx, dc, "copyto", src+".sha256", dst+".sha256")
-		}
-	}
-	invalidateStorage()
-	writeJSON(w, 200, map[string]any{"ok": true, "path": dstRel})
 }

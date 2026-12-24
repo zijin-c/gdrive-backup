@@ -249,7 +249,7 @@ async function api(method, url, body) {
   try { data = await r.json(); } catch (e) {}
   if (r.status === 401 && url !== '/api/login') { showLogin(); throw new Error('请先登录'); }
   if (r.status === 503 && data && data.standby && !S.me) showStandby(data.standby);
-  if (!r.ok) throw new Error((data && data.error) || `请求失败（${r.status}）`);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || `请求失败（${r.status}）`), { data });
   return data;
 }
 const GET = (u) => api('GET', u);
@@ -314,17 +314,17 @@ async function busy(btn, fn) {
 }
 
 // context menu
-function ctxMenu(x, y, items) {
+function ctxMenu(x, y, items, entry) {
   closeCtx();
   const m = document.createElement('div');
   m.className = 'ctx'; m.id = 'ctx';
   const veil = document.createElement('div'); veil.className = 'ctx-veil'; veil.id = 'ctx-veil'; // phones show a bottom sheet
   document.body.appendChild(veil);
-  m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}" class="${it.danger ? 'red' : ''}">${icon(it.icon, 15)}${esc(it.label)}</button>`).join('');
+  m.innerHTML = (entry ? `<div class="ctx-h"><b class="ell">${esc(entry.label || entry.name)}</b>${entry.dir || entry.size < 0 ? '' : `<span>${bytes(entry.size)}</span>`}</div>` : '') + items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}" class="${it.danger ? 'red' : ''}">${icon(it.icon, 15)}${esc(it.label)}</button>`).join('');
   document.body.appendChild(m);
   const r = m.getBoundingClientRect();
   m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
-  m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   m.onclick = (e) => { const b = e.target.closest('[data-i]'); if (!b) return; closeCtx(); items[+b.dataset.i].run(); };
 }
 function closeCtx() { $('#ctx')?.remove(); $('#ctx-veil')?.remove(); }
@@ -332,11 +332,12 @@ document.addEventListener('click', (e) => { if (!e.target.closest('#ctx')) close
 window.addEventListener('blur', closeCtx);
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if ($('#lb')) $('#lb').remove();
+  if (e.key === 'Escape' && (VIEW || $('#ctx') || layers.length || S.aiOpen)) {
+    e.preventDefault(); // handled: it must not also end the selection below
+    if (VIEW) closeViewer();
     else if ($('#ctx')) closeCtx();
     else if (layers.length) layers[layers.length - 1].close();
-    else if (S.aiOpen) GB.toggleAI(false);
+    else GB.toggleAI(false);
   }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.me) { e.preventDefault(); GB.toggleAI(); }
 });
@@ -619,8 +620,16 @@ function runRow(r) {
 }
 
 // ================= cloud drive =================
-const DV = { path: '', view: 'grid', sort: 'name', q: '', entries: [], sel: null, pendingSel: null, loading: false, cache: {}, syncing: 0, scope: 'all', hits: null, total: 0, findErr: '', finding: false, reveal: null };
-try { DV.view = localStorage.getItem('gb-view') || 'grid'; } catch (e) {}
+const DV = {
+  picks: new Set(), multi: false, anchor: null, cursor: null, flip: false, // flip: the other way round than usual
+  get sel() { return this.picks.size === 1 ? [...this.picks][0] : null; },
+  set sel(path) { this.picks = new Set(path ? [path] : []); this.anchor = path; },
+  path: '', view: 'grid', sort: 'name', q: '', entries: [], pendingSel: null, loading: false, cache: {}, syncing: 0, scope: 'all', hits: null, total: 0, findErr: '', finding: false, reveal: null };
+try {
+  DV.view = localStorage.getItem('gb-view') || 'grid';
+  const [by, flip] = (localStorage.getItem('gb-sort') || '').split(':');
+  if (['name', 'date', 'size'].includes(by)) { DV.sort = by; DV.flip = flip === '1'; }
+} catch (e) {}
 function setDriveSync(delta) {
   DV.syncing = Math.max(0, DV.syncing + delta);
   const el = $('#dv-sync');
@@ -651,6 +660,8 @@ function uploadName(f, used) {
 // ---------- uploads ----------
 // The running upload lives outside the page, so its progress survives browsing to other folders.
 let UP = null;
+const UPQ = []; // [items, options] of uploads that wait for their turn
+const queued = () => UPQ.reduce((n, [items]) => n + items.length, 0);
 const UP_CHUNK = 16 * 1024 * 1024;
 const joinPath = (...parts) => parts.filter(Boolean).join('/');
 window.addEventListener('beforeunload', (e) => { if (UP || DL) e.preventDefault(); });
@@ -659,7 +670,7 @@ function drawUpbar() {
   const bar = $('#dv-upbar'); if (!bar) return;
   if (!UP) { bar.innerHTML = ''; return; }
   bar.innerHTML = `<div class="upbar"><span class="spin"></span><div style="min-width:0;max-width:42%"><div class="ell small" style="font-weight:600" id="up-t"></div><div class="xs muted ell" id="up-m"></div></div><div class="ub"><i id="up-p" style="width:0%"></i></div><span class="small num" id="up-pct" style="width:42px;text-align:right"></span><button class="iconbtn sm" id="up-x" title="取消上传" aria-label="取消上传">${icon('x', 14, '', 2.2)}</button></div>`;
-  $('#up-x').onclick = () => { if (!UP) return; UP.cancelled = true; UP.xhrs.forEach(x => x.abort()); drawUpProgress(); };
+  $('#up-x').onclick = () => { if (!UP) return; UPQ.length = 0; UP.cancelled = true; UP.xhrs.forEach(x => x.abort()); drawUpProgress(); };
   drawUpProgress();
 }
 function drawUpProgress() {
@@ -668,7 +679,7 @@ function drawUpProgress() {
   UP.live.forEach(n => live += n);
   const sent = UP.sent + live, pct = UP.total > 0 ? Math.min(99, Math.round(sent / UP.total * 100)) : 0;
   t.textContent = UP.cancelled ? '正在取消…' : UP.preparing ? '正在创建文件夹…' : `正在上传 (${Math.min(UP.finished + 1, UP.count)}/${UP.count})：${UP.current}`;
-  $('#up-m').textContent = `${bytes(sent)} / ${bytes(UP.total)}${UP.failed.length ? ` · ${UP.failed.length} 个失败` : ''}${UP.retrying ? ' · 网络不稳，正在重试…' : ''}`;
+  $('#up-m').textContent = `${bytes(sent)} / ${bytes(UP.total)}${UP.failed.length ? ` · ${UP.failed.length} 个失败` : ''}${queued() ? ` · 另有 ${queued()} 个排队` : ''}${UP.retrying ? ' · 网络不稳，正在重试…' : ''}`;
   $('#up-p').style.width = pct + '%';
   $('#up-pct').textContent = pct + '%';
 }
@@ -945,16 +956,16 @@ function uploadUnits(items) {
   const batches = [...pack(medium), ...pack(small)];
   return { single: single.sort((a, b) => b.file.size - a.file.size), batches };
 }
-// entries: [{path, blob}] or [{path, dir: true}], relative to the drive's root.
+// entries: [{path, blob}] or [{path, dir: true}], relative to dir.
 // Resolves to {path: error} for the files that Drive refused.
-async function sendBatch(up, entries, onProg, onDone) {
+async function sendBatch(up, dir, entries, onProg, onDone) {
   const head = new TextEncoder().encode(JSON.stringify(entries.map(e => e.dir ? { path: e.path, dir: true } : { path: e.path, size: e.blob.size })));
   const len = new Uint8Array(4);
   new DataView(len.buffer).setUint32(0, head.length);
   const body = new Blob([len, head, ...entries.filter(e => !e.dir).map(e => e.blob)]);
   const url = '/api/drive/batch/' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
   try {
-    let r = await withSlot(up, () => withRetry(up, () => sendBlob(up, url, body, (n) => onProg(Math.max(0, n - head.length - 4)))));
+    let r = await withSlot(up, () => withRetry(up, () => sendBlob(up, url + '?path=' + encodeURIComponent(dir), body, (n) => onProg(Math.max(0, n - head.length - 4)))));
     while (r?.pending) {
       if (up.cancelled) throw new Error('已取消');
       onDone(r.done);
@@ -970,15 +981,21 @@ async function sendBatch(up, entries, onProg, onDone) {
 // items: [{file, dir, name}]; dirs: folders to create first. `folder` marks a folder upload.
 async function startUpload(items, { dir, dirs = [], folder = false, done }) {
   if (!items.length && !dirs.length) return;
-  if (UP) return toast('已有上传正在进行，请等它完成', 'error');
-  const up = UP = { count: items.length, total: items.reduce((n, x) => n + x.file.size, 0), sent: 0, finished: 0, live: new Map(), xhrs: new Set(), busy: 0, waiting: [], retrying: 0, failed: [], current: '', preparing: dirs.length > 0, cancelled: false, stop: false };
+  const opts = { dir, dirs, folder, done };
+  if (UP) {
+    UPQ.push([items, opts]);
+    drawUpProgress();
+    return toast(items.length ? `${items.length} 个文件已加入队列，会接着上传` : '已加入队列', 'info');
+  }
+  const inDir = (p) => dir ? p.slice(dir.length + 1) : p; // everything goes somewhere below dir
+  const up = UP = { items, count: items.length, total: items.reduce((n, x) => n + x.file.size, 0), sent: 0, finished: 0, live: new Map(), xhrs: new Set(), busy: 0, waiting: [], retrying: 0, failed: [], current: '', preparing: dirs.length > 0, cancelled: false, stop: false };
   drawUpbar();
   let ok = 0, streak = 0, fatal = '';
   try {
     // One at a time and before any file: Drive allows two folders with the same name, so parallel
     // uploads that each create a missing parent would split the content between duplicates.
     const together = dirs.filter(batchable);
-    if (together.length) await sendBatch(up, together.map(path => ({ path, dir: true })), () => {}, () => {});
+    if (together.length) await sendBatch(up, dir, together.map(path => ({ path: inDir(path), dir: true })), () => {}, () => {});
     for (const d of dirs) {
       if (up.cancelled) break;
       if (batchable(d)) continue;
@@ -997,12 +1014,12 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
     up.live.set(unit, 0);
     drawUpProgress();
     for (const it of unit) {
-      try { entries.push({ path: joinPath(it.dir, it.name), blob: await readBlob(it.file, folder) }); }
+      try { entries.push({ path: inDir(joinPath(it.dir, it.name)), blob: await readBlob(it.file, folder) }); }
       catch (e) { errs.set(it, e.message); }
     }
     try {
-      const bad = entries.length ? await sendBatch(up, entries, (n) => { up.live.set(unit, Math.min(n, size)); drawUpProgress(); }, (n) => show(Math.min(n, unit.length - 1))) : {};
-      unit.forEach(it => { const m = bad[joinPath(it.dir, it.name)]; if (m) errs.set(it, m); });
+      const bad = entries.length ? await sendBatch(up, dir, entries, (n) => { up.live.set(unit, Math.min(n, size)); drawUpProgress(); }, (n) => show(Math.min(n, unit.length - 1))) : {};
+      unit.forEach(it => { const m = bad[inDir(joinPath(it.dir, it.name))]; if (m) errs.set(it, m); });
       if (errs.size < unit.length) streak = 0;
     } catch (err) {
       unit.forEach(it => errs.has(it) || errs.set(it, err.message));
@@ -1050,11 +1067,12 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
   };
   await Promise.all(Array.from({ length: UP_UNITS }, worker));
   if (!up.cancelled) [...single, ...batches.flat()].forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' }));
+  if (up.stop) UPQ.splice(0).forEach(([rest]) => rest.forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' })));
   UP = null;
   drawUpbar();
   if (fatal) toast(fatal, 'error');
   else if (up.cancelled) toast(`已取消，${ok} 个文件已经上传`, 'info');
-  else if (many && up.failed.length) uploadFailures(up.failed, ok, { dir, folder, done });
+  else if (up.failed.length > 1 || many && up.failed.length) uploadFailures(up.failed, ok, { dir: commonDir([dir, ...up.failed.map(x => x.dir)]), folder, done });
   else if (ok || !items.length) toast(!items.length ? '文件夹已创建' : ok === 1 ? '文件已上传' : `已上传 ${ok} 个文件`);
   if (ok || dirs.length) {
     const inside = (p) => p === dir || !dir || p.startsWith(dir + '/');
@@ -1062,6 +1080,13 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
     if (inside(DV.path)) loadDir(true);
     loadStorage(true).then(() => done && done());
   }
+  const next = UPQ.shift();
+  if (next) startUpload(...next);
+}
+function commonDir(dirs) {
+  let a = dirs[0].split('/');
+  for (const d of dirs) { const b = d.split('/'); let i = 0; while (i < a.length && a[i] === b[i]) i++; a = a.slice(0, i); }
+  return a.join('/');
 }
 function uploadFailures(failed, ok, opts) {
   const d = sheet({
@@ -1099,15 +1124,37 @@ function pickedFolder(fileList) {
   const files = [...fileList].map(file => ({ file, dir: file.webkitRelativePath.split('/').slice(0, -1).join('/') }));
   return { files, dirs: [...new Set(files.map(f => f.dir).filter(Boolean))], errors: 0 };
 }
+// Single files: asks first if the folder has files of these names.
+async function addFiles(fileList, dir, done) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  // Without the list the panel still keeps replaced files in the bin.
+  const have = await GET('/api/drive/list?path=' + encodeURIComponent(dir)).then(r => r.entries, () => []);
+  const used = new Set(); // names taken within this batch, or by files that are still on their way
+  for (const [items] of [...(UP ? [[UP.items]] : []), ...UPQ]) items.forEach(it => { if (it.dir === dir) used.add(it.name.toLowerCase()); });
+  let items = files.map(file => ({ file, dir, name: uploadName(file, used) }));
+  const names = new Set(have.map(e => e.name)), folders = new Set(have.filter(e => e.dir).map(e => e.name));
+  const clash = items.filter(it => names.has(it.name));
+  if (clash.length) {
+    const [answer] = await askTaken({ names: clash.map(it => it.name), upload: true });
+    if (!answer) return;
+    if (answer === 'skip') items = items.filter(it => !names.has(it.name));
+    items.forEach(it => {
+      if (!names.has(it.name) || answer === 'replace' && !folders.has(it.name)) return;
+      it.name = freeName(new Set([...names, ...items.map(x => x.name)]), it.name);
+    });
+    if (!items.length) return toast('没有需要上传的文件', 'info');
+  }
+  return startUpload(items, { dir, done });
+}
 async function confirmFolderUpload({ files, dirs, errors }, dir, done) {
-  if (UP) return toast('已有上传正在进行，请等它完成', 'error');
   if (!files.length && !dirs.length) return toast(errors ? '无法读取这个文件夹' : '没有可上传的文件', 'error');
   const tops = [...new Set([...dirs.map(d => d.split('/')[0]), ...files.filter(f => !f.dir).map(f => f.file.name)])];
   const have = new Set((DV.cache[dir]?.entries || []).map(e => e.name));
   const clash = tops.filter(n => have.has(n));
   const total = files.reduce((n, f) => n + f.file.size, 0);
   const notes = [`共 ${files.length} 个文件，${bytes(total)}，上传到「${esc(joinPath(S.storage?.root || 'GBackup', dir))}」。`];
-  if (clash.length) notes.push(`<b>这里已经有「${esc(clash.slice(0, 3).join('」「'))}」${clash.length > 3 ? ` 等 ${clash.length} 项` : ''}</b>：内容会合并，同名文件会被覆盖，云端多出来的文件会保留。`);
+  if (clash.length) notes.push(`<b>这里已经有「${esc(clash.slice(0, 3).join('」「'))}」${clash.length > 3 ? ` 等 ${clash.length} 项` : ''}</b>：内容会合并，同名的旧文件放进回收站，云端多出来的文件会保留。`);
   if (files.length > 500) notes.push('文件较多，小文件会打包上传，但 Google 对每秒新建的文件数有限制；不需要在线单独查看的话，压缩成一个 zip 再传最快。');
   if (errors) notes.push(`<b>有 ${errors} 个文件或文件夹无法读取，不会上传。</b>`);
   notes.push('上传期间请不要关闭或刷新这个页面。');
@@ -1179,16 +1226,14 @@ function dropHit(path) {
 
 async function pageDrive(el, rawPath) {
   DV.path = rawPath ? decodeURIComponent(rawPath) : '';
-  DV.sel = null; DV.q = ''; DV.hits = null; DV.finding = false; findSeq++; clearTimeout(findTimer);
+  DV.sel = null; DV.multi = false; DV.q = ''; DV.hits = null; DV.finding = false; findSeq++; clearTimeout(findTimer);
   el.innerHTML = `<div class="page">
     <div class="ph"><div><h1>云盘</h1></div>
-      <div class="acts">
+      <div class="acts dv-acts">
         <button class="btn" onclick="GB.askAI('帮我分析一下云盘空间：哪些服务器和任务占用最多，有没有可以优化的地方？')">${icon('sparkle', 15)}空间分析</button>
         <button class="btn" id="dv-mk">${icon('folder', 15)}新建文件夹</button>
         <button class="btn pri" id="dv-up">${icon('upload', 15)}上传文件</button>
-        <button class="btn hide-m" id="dv-updir">${icon('upload', 15)}上传文件夹</button>
-        <input type="file" id="dv-upf" multiple hidden>
-        <input type="file" id="dv-updf" webkitdirectory hidden>
+        <button class="btn" id="dv-updir">${icon('upload', 15)}上传文件夹</button>
       </div></div>
     <div id="dv-storage">${storageCard(S.storage)}</div>
     <div class="drive-bar" style="margin-top:28px">
@@ -1198,6 +1243,7 @@ async function pageDrive(el, rawPath) {
         <div class="search dv-search">${icon('search', 15)}<input class="inp" id="dv-q" type="search" placeholder="搜索云盘" aria-label="搜索云盘" autocomplete="off"></div>
         <div class="seg" id="dv-sort"><button data-v="name">名称</button><button data-v="date">日期</button><button data-v="size">大小</button></div>
         <div class="seg" id="dv-view"><button data-v="grid" title="图标">${icon('grid', 14)}</button><button data-v="list" title="列表">${icon('list', 14)}</button></div>
+        <button class="iconbtn" id="dv-multi" title="多选（也可以按住 Ctrl 或 Shift 点选）" aria-label="多选">${icon('check', 16)}</button>
         <button class="iconbtn" id="dv-ref" title="刷新">${icon('refresh', 16)}</button>
       </div>
     </div>
@@ -1210,10 +1256,7 @@ async function pageDrive(el, rawPath) {
   drawStorage();
   if (!S.storage || Date.now() - new Date(S.storage.updated) > 120000) loadStorage().then(() => { drawStorage(); drawExtra(); });
   const uploaded = () => { drawStorage(); drawExtra(); };
-  const uploadFiles = (fileList) => {
-    const used = new Set(); // names taken within this batch
-    return startUpload([...(fileList || [])].map(file => ({ file, dir: DV.path, name: uploadName(file, used) })), { dir: DV.path, done: uploaded });
-  };
+  const uploadFiles = (fileList) => addFiles(fileList, DV.path, uploaded);
   const uploadFolder = (picked) => confirmFolderUpload(picked, DV.path, uploaded);
   drawUpbar();
   const promptMkdir = (targetPath = DV.path, onDone = null) => {
@@ -1251,13 +1294,19 @@ async function pageDrive(el, rawPath) {
     $('#mk-n', d.el).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); goMk(); } };
   };
   DV.promptMkdir = promptMkdir;
-  // Reset before picking, not after: clearing the input can release a photo that is still being read.
-  const pick = (sel) => { if (UP) return toast('已有上传正在进行，请等它完成', 'error'); const inp = $(sel); if (inp) { inp.value = ''; inp.click(); } };
-  const pickFiles = () => pick('#dv-upf'), pickFolder = () => pick('#dv-updf');
+  // A new input each time: clearing a used one can release a photo that is still being read.
+  const pick = (folder, use) => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.hidden = true;
+    if (folder) inp.webkitdirectory = true; else inp.multiple = true;
+    inp.onchange = () => { inp.remove(); use(inp.files); };
+    inp.oncancel = () => inp.remove();
+    document.body.appendChild(inp); // some browsers ignore it otherwise
+    inp.click();
+  };
+  const pickFiles = () => pick(false, uploadFiles), pickFolder = () => pick(true, (files) => uploadFolder(pickedFolder(files)));
   $('#dv-up').onclick = pickFiles;
-  $('#dv-upf').onchange = (e) => uploadFiles(e.target.files);
   $('#dv-updir').onclick = pickFolder;
-  $('#dv-updf').onchange = (e) => uploadFolder(pickedFolder(e.target.files));
   const fbox = $('#dv-files');
   fbox.ondragover = (e) => { e.preventDefault(); fbox.classList.add('drop-over'); };
   fbox.ondragleave = (e) => { if (!fbox.contains(e.relatedTarget)) fbox.classList.remove('drop-over'); };
@@ -1269,16 +1318,12 @@ async function pageDrive(el, rawPath) {
     confirmFolderUpload(await walkEntries(entries), dir, uploaded);
   };
   fbox.onclick = (e) => {
-    if (!e.target.closest('[data-p]')) {
-      DV.sel = null;
-      $$('[data-p]', fbox).forEach(x => x.classList.remove('picked'));
-    }
+    if (!e.target.closest('[data-p]') && !DV.multi) setMulti(false);
   };
   fbox.oncontextmenu = (ev) => {
     if (ev.target.closest('[data-p]')) return;
     ev.preventDefault();
-    DV.sel = null;
-    $$('[data-p]', fbox).forEach(x => x.classList.remove('picked'));
+    setMulti(false);
     ctxMenu(ev.clientX, ev.clientY, [
       { icon: 'folder', label: '新建文件夹', run: () => promptMkdir() },
       { icon: 'upload', label: '上传文件…', run: pickFiles },
@@ -1292,7 +1337,20 @@ async function pageDrive(el, rawPath) {
   $('#dv-q').oninput = (e) => { if (!e.isComposing) onFind(e); }; // not for half-typed pinyin
   $('#dv-q').addEventListener('compositionend', onFind);
   $('#dv-q').onkeydown = (e) => { if (e.key === 'Escape' && !e.isComposing && DV.q) { e.preventDefault(); clearSearch(); } };
-  $$('#dv-sort button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.sort); b.onclick = () => { DV.sort = b.dataset.v; $$('#dv-sort button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(true); }; });
+  const drawSort = () => $$('#dv-sort button').forEach(b => {
+    const on = b.dataset.v === DV.sort, up = (DV.sort === 'name') !== DV.flip;
+    b.classList.toggle('on', on);
+    b.textContent = { name: '名称', date: '日期', size: '大小' }[b.dataset.v] + (on ? up ? ' ↑' : ' ↓' : '');
+    b.title = on ? '再点一次反过来排' : '';
+  });
+  $$('#dv-sort button').forEach(b => b.onclick = () => {
+    DV.flip = b.dataset.v === DV.sort && !DV.flip;
+    DV.sort = b.dataset.v;
+    try { localStorage.setItem('gb-sort', `${DV.sort}:${DV.flip ? 1 : 0}`); } catch (e) {}
+    drawSort(); drawFiles(true);
+  });
+  drawSort();
+  $('#dv-multi').onclick = () => setMulti(!DV.multi);
   $$('#dv-view button').forEach(b => { b.classList.toggle('on', b.dataset.v === DV.view); b.onclick = () => { DV.view = b.dataset.v; try { localStorage.setItem('gb-view', DV.view); } catch (e) {} $$('#dv-view button').forEach(x => x.classList.toggle('on', x === b)); drawFiles(true); }; });
   $('#dv-ref').onclick = () => searchingAll() ? runSearch(0, true) : loadDir(true);
   drawCrumbs(); drawExtra();
@@ -1359,7 +1417,8 @@ function sortedEntries() {
   const q = DV.q.trim().toLowerCase();
   const list = searchingAll() ? [...(DV.hits || [])] : DV.entries.filter(e => !q || (e.name + (e.label || '')).toLowerCase().includes(q));
   const cmp = { name: (a, b) => (a.label || a.name).localeCompare(b.label || b.name, 'zh'), date: (a, b) => new Date(b.mtime) - new Date(a.mtime), size: (a, b) => b.size - a.size }[DV.sort];
-  return list.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : cmp(a, b)));
+  const way = DV.flip ? -1 : 1;
+  return list.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : way * cmp(a, b)));
 }
 function tileName(e) {
   const p = !e.dir && snapParts(e.name);
@@ -1382,6 +1441,8 @@ function entryMeta(e) {
 function drawFiles(noAnim = false) {
   const box = $('#dv-files'); if (!box) return;
   const list = sortedEntries(), found = searchingAll();
+  if (DV.picks.size) { const here = new Set(list.map(e => e.path)); DV.picks.forEach(p => { if (!here.has(p)) DV.picks.delete(p); }); }
+  drawSelbar();
   if (found && !DV.hits) {
     box.innerHTML = DV.findErr ? `<div class="empty mini"><p>${esc(DV.findErr)}</p></div>` : `<div class="flist">${Array.from({ length: 4 }, () => '<div class="li"><div class="sk" style="width:30px;height:30px;border-radius:8px"></div><div class="sk grow" style="height:14px"></div></div>').join('')}</div>`;
     return;
@@ -1392,79 +1453,64 @@ function drawFiles(noAnim = false) {
   }
   const key = (e) => esc(e.path);
   if (DV.view === 'grid' && !found) { // results need room for their location
-    box.innerHTML = `<div class="tiles">${list.map((e, i) => { const m = entryMeta(e); return `<div class="tile${noAnim ? ' no-anim' : ''}${e._syncing ? ' syncing' : ''}${DV.sel === e.path ? ' picked' : ''}" data-p="${key(e)}"${noAnim ? '' : ` style="animation-delay:${Math.min(i, 16) * 14}ms"`}><div class="fi">${entryIcon(e, 52)}</div><div class="nm" title="${esc(e.label || e.name)}">${tileName(e)}</div>${m ? `<div class="meta">${m}</div>` : ''}</div>`; }).join('')}</div>`;
+    box.innerHTML = `<div class="tiles">${list.map((e, i) => { const m = entryMeta(e); return `<div class="tile${noAnim ? ' no-anim' : ''}${e._syncing ? ' syncing' : ''}${DV.picks.has(e.path) ? ' picked' : ''}" data-p="${key(e)}"${noAnim ? '' : ` style="animation-delay:${Math.min(i, 16) * 14}ms"`}><div class="fi">${entryIcon(e, 52)}</div><div class="nm" title="${esc(e.label || e.name)}">${tileName(e)}</div>${m ? `<div class="meta">${m}</div>` : ''}</div>`; }).join('')}</div>`;
   } else {
-    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span><span style="width:32px"></span></div>${list.map(e => `<div class="li${e._syncing ? ' syncing' : ''}${DV.sel === e.path ? ' picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 26)}</div><div class="grow">${(() => { if (found) return `<div class="t ell">${esc(e.label || e.name)}</div><div class="s ell" title="${esc(e.path)}">${esc(placeOf(e.path))}</div>`; const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${e._syncing ? '同步中…' : fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span><button class="iconbtn sm row-more" type="button" title="更多操作">${icon('more', 15)}</button></div>`).join('')}</div>`;
+    box.innerHTML = `<div class="flist"><div class="hd"><span style="width:34px"></span><span class="grow">名称</span><span class="col w hide-m">修改日期</span><span class="col">大小</span><span style="width:32px"></span></div>${list.map(e => `<div class="li${e._syncing ? ' syncing' : ''}${DV.picks.has(e.path) ? ' picked' : ''}" data-p="${key(e)}"><div class="fi-s">${entryIcon(e, 26)}</div><div class="grow">${(() => { if (found) return `<div class="t ell">${esc(e.label || e.name)}</div><div class="s ell" title="${esc(e.path)}">${esc(placeOf(e.path))}</div>`; const p = !e.dir && snapParts(e.name); return p ? `<div class="t ell">${p.when}</div><div class="s ell">${esc(e.name)}</div>` : `<div class="t ell">${esc(e.label || e.name)}</div>${e.label ? `<div class="s ell">${esc(e.name)}</div>` : ''}`; })()}</div><span class="col w hide-m">${e._syncing ? '同步中…' : fmt(e.mtime)}</span><span class="col">${e.dir ? (e.size >= 0 ? bytes(e.size) : '—') : bytes(e.size)}</span><button class="iconbtn sm row-more" type="button" title="更多操作">${icon('more', 15)}</button></div>`).join('')}</div>`;
   }
   if (DV.reveal && !found) {
     const n = $$('[data-p]', box).find(x => x.dataset.p === DV.reveal);
     if (n) { DV.reveal = null; n.scrollIntoView({ block: 'center' }); }
   }
+  const byPath = new Map(list.map(e => [e.path, e]));
   $$('[data-p]', box).forEach(n => {
-    const e = list.find(x => x.path === n.dataset.p);
-    let lpTimer = null, lpFired = false;
-    const more = $('.tile-more, .row-more', n);
-    if (more) {
-      more.onclick = (ev) => {
-        ev.stopPropagation();
-        DV.sel = e.path;
-        $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n));
-        const r = more.getBoundingClientRect();
-        ctxMenu(r.right, r.bottom + 4, entryActions(e));
-      };
-    }
+    const e = byPath.get(n.dataset.p);
+    let lpTimer = null, lpFired = false, touching = false;
+    const menu = (x, y) => {
+      const many = DV.picks.has(e.path) && DV.picks.size > 1 ? picked() : null;
+      if (!many && !DV.multi) pickEntry(e.path);
+      ctxMenu(x, y, many ? manyActions(many) : entryActions(e), many ? null : e);
+    };
+    const more = $('.row-more', n);
+    if (more) more.onclick = (ev) => { ev.stopPropagation(); const r = more.getBoundingClientRect(); menu(r.right, r.bottom + 4); };
     n.ontouchstart = (ev) => {
-      if (ev.target.closest('.tile-more, .row-more')) return;
       lpFired = false;
-      const t = ev.touches[0];
+      if (ev.target.closest('.row-more')) return;
+      touching = true;
       lpTimer = setTimeout(() => {
         lpFired = true;
-        DV.sel = e.path;
-        $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n));
-        ctxMenu(t.clientX, t.clientY, entryActions(e));
-      }, 500);
+        navigator.vibrate?.(12);
+        if (!DV.multi) { DV.multi = true; DV.picks = new Set(); }
+        pickEntry(e.path, { toggle: true });
+      }, 450);
     };
     n.ontouchmove = () => { clearTimeout(lpTimer); };
-    n.ontouchend = () => { clearTimeout(lpTimer); };
-    n.ontouchcancel = () => { clearTimeout(lpTimer); };
+    n.ontouchend = n.ontouchcancel = () => { clearTimeout(lpTimer); setTimeout(() => { touching = false; }, 50); };
     n.onclick = (ev) => {
       if (lpFired) { lpFired = false; ev.preventDefault(); return; }
-      DV.sel = e.path;
-      $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n));
-      if (isTouchUI()) openEntry(e);
+      if (ev.shiftKey && DV.picks.size) return pickEntry(e.path, { range: true });
+      if (DV.multi || ev.ctrlKey || ev.metaKey) return pickEntry(e.path, { toggle: true });
+      if (!isTouchUI()) return pickEntry(e.path);
+      if (e.dir || viewKind(e.name)) return openEntry(e);
+      ev.stopPropagation(); // a tap must not start a big download by itself
+      menu(ev.clientX, ev.clientY);
     };
-    n.ondblclick = () => { if (!isTouchUI()) openEntry(e); };
-    n.oncontextmenu = (ev) => { ev.preventDefault(); ev.stopPropagation(); DV.sel = e.path; $$('[data-p]', box).forEach(x => x.classList.toggle('picked', x === n)); ctxMenu(ev.clientX, ev.clientY, entryActions(e)); };
+    n.ondblclick = (ev) => { if (!isTouchUI() && !DV.multi && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) openEntry(e); };
+    n.oncontextmenu = (ev) => { ev.preventDefault(); ev.stopPropagation(); if (!touching) menu(ev.clientX, ev.clientY); };
   });
 }
-GB.previewImg = (filePath, fileName, fileSize = 0, mtime = '') => {
-  $('#lb')?.remove();
-  const url = esc(previewUrl({ path: filePath, mtime }));
-  const el = document.createElement('div');
-  el.className = 'lb-veil'; el.id = 'lb';
-  el.innerHTML = `<div class="lb-top">
-      <div class="grow" style="min-width:0"><div class="nm">${esc(fileName)}</div>${fileSize > 0 ? `<div class="sz">${bytes(fileSize)}</div>` : ''}</div>
-      <button class="btn sm" id="lb-sh">${icon('share', 14)}分享</button>
-      <a class="btn sm" ${dlAttrs(driveDl(filePath), fileName, fileSize)}>${icon('download', 14)}下载</a>
-      <button class="iconbtn" id="lb-x" title="关闭">${icon('x', 18, '', 2.2)}</button>
-    </div>
-    <div class="lb-stage" id="lb-st"><img src="${url}" alt="${esc(fileName)}"></div>`;
-  document.body.appendChild(el);
-  $('#lb-x', el).onclick = () => el.remove();
-  $('#lb-st', el).onclick = (ev) => { if (ev.target.id === 'lb-st') el.remove(); };
-  $('#lb-sh', el).onclick = () => { el.remove(); GB.shareFile(filePath, fileName, fileSize); };
-};
-
 function openEntry(e) {
   if (e.dir) goFolder(e.path);
-  else if (isImg(e.name)) GB.previewImg(e.path, e.name, e.size, e.mtime);
+  else if (viewKind(e.name)) openViewer(e);
   else download(driveDl(e.path), e.name, e.size);
 }
 function entryActions(e) {
   const a = [];
-  if (e.dir) a.push({ icon: 'folder', label: '打开', run: () => openEntry(e) });
+  if (e.dir) {
+    a.push({ icon: 'folder', label: '打开', run: () => openEntry(e) });
+    a.push({ icon: 'download', label: '打包下载（ZIP）', run: () => downloadEntries([e]) });
+  }
   else {
-    if (isImg(e.name)) a.push({ icon: 'image', label: '预览图片', run: () => GB.previewImg(e.path, e.name, e.size, e.mtime) });
+    if (viewKind(e.name)) a.push({ icon: isImg(e.name) ? 'image' : 'file', label: isImg(e.name) ? '预览图片' : '在线预览', run: () => openViewer(e) });
     a.push({ icon: 'download', label: '下载', run: () => download(driveDl(e.path), e.name, e.size) });
     a.push({ icon: 'share', label: '分享链接…', run: () => GB.shareFile(e.path, e.name, e.size) });
   }
@@ -1473,38 +1519,396 @@ function entryActions(e) {
   if (e.dir && e.job_id) a.push({ icon: 'stack', label: '查看任务', run: () => go('#/jobs/' + e.job_id) });
   if (e.dir && e.agent_id) a.push({ icon: 'server', label: '查看服务器', run: () => go('#/agents/' + e.agent_id) });
   a.push('-');
-  a.push({ icon: 'move', label: '移动到…', run: () => openFolderPicker(e, 'move') });
-  a.push({ icon: 'copy', label: '复制到…', run: () => openFolderPicker(e, 'copy') });
+  if (canRename(e)) a.push({ icon: 'pencil', label: '重命名…', run: () => renameEntry(e) });
+  a.push({ icon: 'move', label: '移动到…', run: () => openFolderPicker([e], 'move') });
+  a.push({ icon: 'copy', label: '复制到…', run: () => openFolderPicker([e], 'copy') });
   a.push({ icon: 'info', label: '查看属性', run: () => showProperties(e) });
   a.push({ icon: 'link', label: '复制路径', run: () => copyText((S.storage?.root || 'GBackup') + '/' + e.path) });
   a.push('-');
-  a.push({ icon: 'trash', label: e.dir ? '移入回收站…' : '移入回收站', danger: true, run: () => deleteEntry(e) });
+  a.push({ icon: 'trash', label: '移入回收站…', danger: true, run: () => deleteEntries([e]) });
   return a;
 }
-async function deleteEntry(e) {
-  const ok = await confirmDlg(e.dir
-    ? { title: '移入回收站？', body: `<b>${esc(e.label || e.name)}</b> 将被移入回收站（${e.size >= 0 ? bytes(e.size) : '大小未知'}），保留期满前可随时恢复。`, ok: '移入回收站', danger: true }
-    : { title: '移入回收站？', body: `<span class="mono">${esc(e.name)}</span><br>${bytes(e.size)} · 保留期满前可在回收站随时恢复。`, ok: '移入回收站', danger: true });
-  if (!ok) return;
-  const origDir = parentOf(e.path); // not always the open folder: it may be a search result
+// ---------- names that are taken ----------
+const splitName = (name, dir) => {
+  const m = dir ? null : name.match(/^(.+?)((?:\.tar\.(?:zst|gz)(?:\.enc)?)|\.[^.]+)$/i);
+  return m ? [m[1], m[2]] : [name, ''];
+};
+function freeName(taken, name) {
+  const [base, ext] = splitName(name);
+  for (let i = 2; taken.has(name); i++) name = `${base} (${i})${ext}`;
+  return name;
+}
+// Resolves to 'keep', 'replace', 'skip' or '' (stop here). all: offer the same answer for the rest.
+function askTaken({ names, merge = false, all = false, upload = false }) {
+  return new Promise((resolve) => {
+    let answer = '', same = false;
+    const n = names.length, what = merge ? '文件夹' : '文件';
+    const rows = [
+      ['keep', 'copy', '两个都保留', n > 1 ? '新的自动改名，例如加上 (2)' : `新的改名为「${esc(merge ? names[0] + ' (2)' : freeName(new Set(names), names[0]))}」这样的名字`],
+      ['replace', 'refresh', merge ? '合并文件夹' : '替换', merge ? '里面同名的旧文件放进回收站，其余保留' : '旧文件放进回收站，保留期内可以恢复'],
+      ['skip', 'x', '跳过', upload ? '不上传同名的文件，其余照常上传' : '这一项不动'],
+    ];
+    const d = sheet({
+      title: n > 1 ? `有 ${n} 个同名文件` : `已经有同名${what}`,
+      sub: `<span class="ell" style="display:block">${names.slice(0, 3).map(esc).join('、')}${n > 3 ? ` 等 ${n} 个` : ''}</span>`,
+      body: `<div class="choices">${rows.map(([v, i, t, s]) => `<button type="button" data-v="${v}">${icon(i, 18)}<span><b>${t}</b><small>${s}</small></span></button>`).join('')}</div>
+        ${all ? '<label class="ask-all"><input type="checkbox" id="tk-all">后面遇到同名的也这样处理</label>' : ''}`,
+      foot: '<button class="btn gray" data-close>取消</button>',
+      onClose: () => resolve([answer, same]),
+    });
+    $$('.choices button', d.el).forEach(b => b.onclick = () => { answer = b.dataset.v; same = !!$('#tk-all', d.el)?.checked; d.close(); });
+  });
+}
+// One change on the drive. If the name is taken it asks what to do, and resolves to null if nothing
+// was done. memo carries an answer over to the rest of a selection.
+async function fileOp(url, body, name, memo = {}) {
+  let policy = '';
+  for (;;) {
+    try { return await api('POST', url, policy ? { ...body, on_conflict: policy } : body); }
+    catch (e) {
+      if (!e.data?.conflict || policy) throw e;
+      const kind = e.data.merge ? 'merge' : 'file';
+      if (!memo[kind]) {
+        const [answer, same] = await askTaken({ names: [name], merge: !!e.data.merge, all: !!memo.more });
+        if (!answer) { memo.stop = true; return null; }
+        if (same) memo[kind] = answer;
+        policy = answer;
+      } else policy = memo[kind];
+      if (policy === 'skip') return null;
+    }
+  }
+}
+
+// ---------- changing files ----------
+const itemsText = (list) => list.length === 1 ? `「${list[0].label || list[0].name}」` : ` ${list.length} 项`;
+// A backup's checksum follows it by itself.
+const withoutCompanions = (list) => { const all = new Set(list.map(e => e.path)); return list.filter(e => !(e.path.endsWith('.sha256') && all.has(e.path.slice(0, -7)))); };
+function forgetHere(e) {
+  const dir = parentOf(e.path), gone = (x) => x.path === e.path || x.path === e.path + '.sha256';
   dropHit(e.path);
-  if (DV.sel === e.path) DV.sel = null;
-  DV.entries = DV.entries.filter(x => x.path !== e.path);
-  if (DV.cache[origDir]) DV.cache[origDir].entries = DV.cache[origDir].entries.filter(x => x.path !== e.path);
+  if (DV.cache[dir]) DV.cache[dir].entries = DV.cache[dir].entries.filter(x => !gone(x));
+  if (DV.path === dir) DV.entries = DV.entries.filter(x => !gone(x));
   if (e.dir) Object.keys(DV.cache).forEach(k => { if (k === e.path || k.startsWith(e.path + '/')) delete DV.cache[k]; });
+  DV.picks.delete(e.path);
+}
+// The list is right at once; this checks it and updates the numbers around it.
+function afterChange() {
+  if ($('#dv-files')) { if (searchingAll()) runSearch(0, true); else loadDir(); }
+  loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
+  GET('/api/overview').then(updateTop).catch(() => {});
+}
+function failedNote(failed, verb) {
+  if (failed.length === 1) return toast(`${failed[0][0]}：${verb}失败：${failed[0][1]}`, 'error');
+  sheet({ title: `${failed.length} 项${verb}失败`, body: failed.slice(0, 100).map(([n, m]) => `<div style="padding:7px 0"><div class="small" style="font-weight:600;word-break:break-all">${esc(n)}</div><div class="xs muted" style="word-break:break-word">${esc(m)}</div></div>`).join(''), foot: '<button class="btn gray" data-close>关闭</button>' });
+}
+async function transferEntries(list, mode, dest) {
+  const isMove = mode === 'move', verb = isMove ? '移动' : '复制';
+  list = withoutCompanions(list);
+  const memo = { more: list.length > 1 }, failed = [];
+  let ok = 0;
+  if (isMove) { list.forEach(e => { e._syncing = true; }); drawFiles(true); }
+  setDriveSync(1);
+  for (const e of list) {
+    if (memo.stop) break;
+    try {
+      const r = await fileOp(`/api/drive/${mode}`, { from: e.path, to_dir: dest, dir: !!e.dir }, e.label || e.name, memo);
+      if (!r) continue;
+      ok++;
+      if (isMove) { forgetHere(e); drawFiles(true); }
+    } catch (err) { failed.push([e.label || e.name, err.message]); }
+  }
+  list.forEach(e => { delete e._syncing; });
+  setDriveSync(-1);
+  Object.keys(DV.cache).forEach(k => { if (k === dest || k.startsWith(dest + '/')) delete DV.cache[k]; });
+  DV.multi = false; DV.sel = null;
+  drawFiles(true);
+  if (failed.length) failedNote(failed, verb);
+  else if (ok) toast(`已${verb}${ok > 1 ? ` ${ok} 项` : ''}`);
+  if (ok || failed.length) afterChange();
+}
+async function deleteEntries(list) {
+  list = withoutCompanions(list);
+  if (!list.length) return;
+  const one = list.length === 1 ? list[0] : null, size = list.reduce((n, e) => n + Math.max(0, e.size), 0);
+  if (!await confirmDlg({
+    title: '移入回收站？', ok: '移入回收站', danger: true,
+    body: `${one ? `<b style="word-break:break-all">${esc(one.label || one.name)}</b>` : `选中的 <b>${list.length}</b> 项`}${size ? ` · ${bytes(size)}` : ''}<br>保留期满前可以在回收站随时恢复。`,
+  })) return;
+  list.forEach(forgetHere);
+  DV.multi = false; DV.sel = null;
   drawFiles(true);
   setDriveSync(1);
-  api('POST', '/api/drive/delete', { path: e.path, dir: !!e.dir, size: e.size > 0 ? e.size : 0 }).then((r) => {
-    toast(`已移入回收站（保留 ${r.trash_days || 14} 天）`);
-    loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
-    GET('/api/overview').then(updateTop).catch(() => {});
-  }).catch((err) => {
-    if (DV.cache[origDir]) DV.cache[origDir].entries = [e, ...DV.cache[origDir].entries];
-    if (DV.path === origDir) { DV.entries = [e, ...DV.entries]; drawFiles(true); }
-    if (searchingAll()) runSearch(0);
-    toast('移入回收站失败：' + err.message, 'error');
-  }).finally(() => setDriveSync(-1));
+  const failed = [], queue = [...list];
+  let days = 14;
+  const worker = async () => {
+    for (let e; (e = queue.shift());) {
+      try { days = (await api('POST', '/api/drive/delete', { path: e.path, dir: !!e.dir, size: Math.max(0, e.size) })).trash_days || days; }
+      catch (err) { failed.push([e.label || e.name, err.message]); }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  setDriveSync(-1);
+  if (failed.length) { DV.cache = {}; failedNote(failed, '移入回收站'); }
+  else toast(`${one ? '已' : `${list.length} 项已`}移入回收站（保留 ${days} 天）`);
+  afterChange();
 }
+const canRename = (e) => !(e.dir && (e.job_id || e.agent_id));
+function renameEntry(e) {
+  const [base] = splitName(e.name, e.dir);
+  const d = sheet({
+    title: '重命名',
+    body: `<input class="inp" id="rn-n" value="${esc(e.name)}" maxlength="200" autocomplete="off" spellcheck="false" style="height:44px;font-size:var(--fs-lg)">${e.kind === 'archive' && e.job_id ? '<div class="help" style="margin-top:10px">这是备份快照。改掉名字里的任务名或时间后，它可能不再参与自动清理。</div>' : ''}`,
+    foot: '<button class="btn gray" data-close>取消</button><button class="btn pri" id="rn-ok">重命名</button>',
+  });
+  const inp = $('#rn-n', d.el);
+  setTimeout(() => { inp.focus(); inp.setSelectionRange(0, base.length); }, 60);
+  const save = async () => {
+    const name = inp.value.trim();
+    if (!name || /[\\/]/.test(name) || name === '.' || name === '..') return toast('名称不能为空，也不能包含 / 和 \\', 'error');
+    d.close();
+    if (name === e.name) return;
+    setDriveSync(1);
+    try {
+      const r = await fileOp('/api/drive/rename', { path: e.path, name, dir: !!e.dir }, name);
+      if (!r) return;
+      const dir = parentOf(e.path), old = DV.path === dir ? DV.entries : DV.cache[dir]?.entries || [];
+      forgetHere(e);
+      const now = { ...e, path: r.path, name: r.path.split('/').pop() };
+      const list = [now, ...old.filter(x => x.path !== e.path && x.path !== e.path + '.sha256' && x.path !== now.path)];
+      if (DV.cache[dir]) DV.cache[dir].entries = list;
+      if (DV.path === dir) DV.entries = list;
+      DV.sel = now.path;
+      drawFiles(true);
+      toast('已重命名');
+      afterChange();
+    } catch (err) { toast('重命名失败：' + err.message, 'error'); }
+    finally { setDriveSync(-1); }
+  };
+  $('#rn-ok', d.el).onclick = save;
+  inp.onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); save(); } };
+}
+async function downloadEntries(list) {
+  if (list.length === 1 && !list[0].dir) return download(driveDl(list[0].path), list[0].name, list[0].size);
+  toast('正在准备打包…', 'info');
+  try {
+    const r = await api('POST', '/api/drive/zip', { items: list.map(e => ({ path: e.path, dir: !!e.dir })) });
+    if (!r.files) return toast('文件夹里没有文件', 'error');
+    const a = document.createElement('a');
+    a.href = '/api/drive/zip/' + r.id; a.download = r.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(`开始下载 ${r.files} 个文件，共 ${bytes(r.size)}`);
+  } catch (e) { toast('打包失败：' + e.message, 'error'); }
+}
+
+// ---------- selection ----------
+const picked = () => sortedEntries().filter(e => DV.picks.has(e.path));
+function showPicks() {
+  $$('#dv-files [data-p]').forEach(n => n.classList.toggle('picked', DV.picks.has(n.dataset.p)));
+  drawSelbar();
+}
+function setMulti(on) {
+  DV.multi = on;
+  if (!on) DV.sel = null;
+  showPicks();
+}
+function pickEntry(path, { toggle = false, range = false } = {}) {
+  if (range && DV.anchor) {
+    const all = sortedEntries().map(e => e.path), a = all.indexOf(DV.anchor), b = all.indexOf(path);
+    if (a >= 0 && b >= 0) { DV.picks = new Set(all.slice(Math.min(a, b), Math.max(a, b) + 1)); return showPicks(); }
+  }
+  if (toggle) { if (!DV.picks.delete(path)) DV.picks.add(path); }
+  else DV.picks = new Set([path]);
+  DV.anchor = path;
+  showPicks();
+}
+function drawSelbar() {
+  let bar = $('#selbar');
+  $('#dv-multi')?.classList.toggle('on', DV.multi);
+  if (!$('#dv-files') || !(DV.multi || DV.picks.size > 1)) { bar?.remove(); document.body.classList.remove('selecting'); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'selbar'; bar.className = 'selbar';
+    document.body.appendChild(bar);
+    document.body.classList.add('selecting');
+  }
+  const list = picked(), n = list.length, size = list.reduce((s, e) => s + Math.max(0, e.size), 0), off = n ? '' : ' disabled';
+  bar.innerHTML = `<div class="sb-n"><b>已选 ${n} 项</b>${size ? `<span>${bytes(size)}</span>` : ''}</div>
+    <div class="sb-a"><button data-a="all">${icon('check', 18)}<span>全选</span></button><button data-a="down"${off}>${icon('download', 18)}<span>下载</span></button><button data-a="move"${off}>${icon('move', 18)}<span>移动</span></button><button data-a="copy"${off}>${icon('copy', 18)}<span>复制</span></button><button data-a="del" class="red"${off}>${icon('trash', 18)}<span>删除</span></button>${n === 1 ? `<button data-a="more">${icon('more', 18)}<span>更多</span></button>` : ''}</div>
+    <button class="iconbtn sm" data-a="x" title="退出多选" aria-label="退出多选">${icon('x', 14, '', 2.2)}</button>`;
+  $$('[data-a]', bar).forEach(b => b.onclick = (ev) => {
+    ev.stopPropagation(); // the click that closes menus
+    const r = b.getBoundingClientRect();
+    ({
+      all: () => { const all = sortedEntries(); DV.picks = new Set(DV.picks.size === all.length ? [] : all.map(e => e.path)); showPicks(); },
+      down: () => downloadEntries(list),
+      move: () => openFolderPicker(list, 'move'),
+      copy: () => openFolderPicker(list, 'copy'),
+      del: () => deleteEntries(list),
+      more: () => ctxMenu(r.left, r.top - 320, entryActions(list[0]), list[0]),
+      x: () => setMulti(false),
+    })[b.dataset.a]();
+  });
+}
+const manyActions = (list) => [
+  { icon: 'download', label: `打包下载 ${list.length} 项`, run: () => downloadEntries(list) },
+  '-',
+  { icon: 'move', label: '移动到…', run: () => openFolderPicker(list, 'move') },
+  { icon: 'copy', label: '复制到…', run: () => openFolderPicker(list, 'copy') },
+  '-',
+  { icon: 'trash', label: '移入回收站…', danger: true, run: () => deleteEntries(list) },
+];
+document.addEventListener('keydown', (ev) => {
+  if (ev.defaultPrevented) return;
+  if (VIEW) {
+    if (ev.target.matches?.('video, audio, input')) return;
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); VIEW.step(-1); }
+    if (ev.key === 'ArrowRight') { ev.preventDefault(); VIEW.step(1); }
+    return;
+  }
+  if (!$('#dv-files') || layers.length || $('#ctx') || ev.isComposing || ev.target.closest?.('input, textarea, select, [contenteditable], .chatwin')) return;
+  const all = sortedEntries(), list = picked(), mod = ev.ctrlKey || ev.metaKey;
+  const act = (fn) => { ev.preventDefault(); fn(); };
+  if (mod && ev.key.toLowerCase() === 'a') return act(() => { DV.picks = new Set(all.map(e => e.path)); showPicks(); });
+  if (mod || ev.altKey) return;
+  if (ev.key === 'Escape' && (DV.multi || DV.picks.size)) return act(() => setMulti(false));
+  if (ev.key === 'Backspace' && DV.path && !searchingAll()) return act(() => goFolder(parentOf(DV.path), DV.path));
+  if (ev.key === 'Delete' && list.length) return act(() => deleteEntries(list));
+  // Enter on a focused button presses that button
+  if (ev.key === 'Enter' && list.length === 1 && !ev.target.closest?.('button, a')) return act(() => openEntry(list[0]));
+  if (ev.key === 'F2' && list.length === 1 && canRename(list[0])) return act(() => renameEntry(list[0]));
+  if (!/^Arrow/.test(ev.key) || !all.length) return;
+  const tiles = $$('#dv-files .tile'), cols = tiles.length ? Math.max(1, tiles.filter(t => t.offsetTop === tiles[0].offsetTop).length) : 1;
+  const by = { ArrowUp: -cols, ArrowDown: cols, ArrowLeft: tiles.length ? -1 : 0, ArrowRight: tiles.length ? 1 : 0 }[ev.key];
+  if (!by) return;
+  act(() => {
+    const at = all.findIndex(e => e.path === (DV.picks.has(DV.cursor) ? DV.cursor : DV.anchor));
+    const to = all[at < 0 || !DV.picks.size ? 0 : Math.min(all.length - 1, Math.max(0, at + by))];
+    pickEntry(to.path, { range: ev.shiftKey });
+    DV.cursor = to.path;
+    $$('#dv-files [data-p]').find(n => n.dataset.p === to.path)?.scrollIntoView({ block: 'nearest' });
+  });
+});
+window.addEventListener('hashchange', () => { closeViewer(); if (!$('#dv-files')) drawSelbar(); });
+
+// ---------- viewer ----------
+const VIEW_EXT = {
+  pdf: /\.pdf$/i, video: /\.(mp4|m4v|mov|webm|ogv)$/i, audio: /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/i,
+  text: /\.(txt|log|md|csv|tsv|json|ya?ml|xml|ini|conf|cfg|toml|env|properties|sh|bat|ps1|py|js|ts|go|php|java|c|h|cpp|rs|rb|sql|css|html?|vue|srt|vtt|sha256|service)$/i,
+};
+const viewKind = (name) => isImg(name) ? 'image' : Object.keys(VIEW_EXT).find(k => VIEW_EXT[k].test(name)) || '';
+const TEXT_MAX = 512 * 1024;
+let VIEW = null;
+function closeViewer() {
+  if (!VIEW) return;
+  VIEW.ctl.abort();
+  $$('video, audio', VIEW.el).forEach(m => { m.pause(); m.removeAttribute('src'); m.load(); }); // or it goes on loading
+  VIEW.el.remove();
+  VIEW = null;
+}
+function openViewer(entry) {
+  closeViewer();
+  const kind = viewKind(entry.name);
+  let list = $('#dv-files') ? sortedEntries().filter(x => !x.dir && viewKind(x.name) === kind) : [];
+  let at = list.findIndex(x => x.path === entry.path);
+  if (at < 0) { list = [entry]; at = 0; }
+  const el = document.createElement('div');
+  el.className = 'lb-veil'; el.id = 'lb';
+  el.innerHTML = `<div class="lb-top">
+      <div class="grow" style="min-width:0"><div class="nm"></div><div class="sz"></div></div>
+      <button class="btn sm" id="lb-sh">${icon('share', 14)}<span>分享</span></button>
+      <button class="btn sm" id="lb-dl">${icon('download', 14)}<span>下载</span></button>
+      <button class="iconbtn" id="lb-x" title="关闭" aria-label="关闭">${icon('x', 18, '', 2.2)}</button>
+    </div>
+    <div class="lb-stage" id="lb-st"></div>
+    ${list.length > 1 ? `<button class="lb-nav prev" aria-label="上一个">${icon('left', 22, '', 2.2)}</button><button class="lb-nav next" aria-label="下一个">${icon('right', 22, '', 2.2)}</button>` : ''}`;
+  document.body.appendChild(el);
+  const stage = $('#lb-st', el), view = VIEW = { el, ctl: new AbortController(), step };
+  const problem = (msg, e) => {
+    stage.innerHTML = `<div class="lb-msg"><p>${esc(msg)}</p><button class="btn">${icon('download', 14)}下载</button></div>`;
+    $('.btn', stage).onclick = () => download(driveDl(e.path), e.name, e.size);
+  };
+  function step(by) {
+    const to = at + by;
+    if (to < 0 || to >= list.length) return;
+    at = to; show();
+  }
+  function show() {
+    view.ctl.abort();
+    const ctl = view.ctl = new AbortController(), e = list[at], url = previewUrl(e);
+    const live = () => VIEW === view && !ctl.signal.aborted;
+    $$('video, audio', stage).forEach(m => { m.pause(); m.removeAttribute('src'); m.load(); });
+    $('.nm', el).textContent = e.name;
+    $('.sz', el).textContent = [e.size >= 0 ? bytes(e.size) : '', list.length > 1 ? `${at + 1} / ${list.length}` : ''].filter(Boolean).join(' · ');
+    $('.prev', el)?.toggleAttribute('disabled', at === 0);
+    $('.next', el)?.toggleAttribute('disabled', at === list.length - 1);
+    if (DV.entries.includes(e) || DV.hits?.includes(e)) { DV.anchor = e.path; if (!DV.multi) { DV.sel = e.path; showPicks(); } }
+    if (kind === 'image') {
+      // the small picture is there at once and makes room for the original
+      stage.innerHTML = '<img class="lb-small" alt=""><span class="spin lb-spin"></span>';
+      const small = $('img', stage);
+      small.onerror = () => { small.style.visibility = 'hidden'; };
+      small.src = thumbUrl(e);
+      const big = new Image();
+      big.alt = e.name;
+      big.onload = () => {
+        if (!live()) return;
+        stage.replaceChildren(big);
+        const next = list[at + 1]; // most people go on
+        if (next && next.size < 20 * 1024 * 1024) new Image().src = previewUrl(next);
+      };
+      big.onerror = () => { if (live()) problem('这张图片打不开，可能已损坏，或浏览器不支持这种格式', e); };
+      big.src = url;
+      ctl.signal.addEventListener('abort', () => { if (!big.complete) big.src = ''; });
+    } else if (kind === 'video' || kind === 'audio') {
+      stage.innerHTML = `<${kind} controls playsinline preload="metadata"></${kind}>`;
+      const m = stage.firstChild;
+      m.onerror = () => { if (live()) problem('浏览器放不了这个文件，可能是编码不支持。可以下载后播放', e); };
+      m.src = url;
+    } else if (kind === 'pdf') {
+      if (navigator.pdfViewerEnabled === false || matchMedia('(pointer: coarse)').matches) {
+        stage.innerHTML = `<div class="lb-msg"><p>手机浏览器不能在这里直接显示 PDF</p><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${icon('link', 14)}在新页面打开</a></div>`;
+      } else stage.innerHTML = `<iframe title="${esc(e.name)}" src="${esc(url)}"></iframe>`;
+    } else {
+      stage.innerHTML = '<span class="spin lb-spin"></span>';
+      readText(e, url, ctl.signal).then(([text, cut]) => {
+        if (!live()) return;
+        stage.innerHTML = `<div class="lb-text">${cut ? `<div class="note">文件较大，只显示前 ${bytes(TEXT_MAX)}。完整内容请下载查看。</div>` : ''}<pre></pre></div>`;
+        $('pre', stage).textContent = text || '（空文件）';
+      }).catch(err => { if (live()) problem('打开失败：' + err.message, e); });
+    }
+  }
+  $('#lb-x', el).onclick = closeViewer;
+  $('#lb-sh', el).onclick = () => { const e = list[at]; closeViewer(); GB.shareFile(e.path, e.name, e.size); };
+  $('#lb-dl', el).onclick = () => { const e = list[at]; download(driveDl(e.path), e.name, e.size); };
+  $('.prev', el)?.addEventListener('click', () => step(-1));
+  $('.next', el)?.addEventListener('click', () => step(1));
+  let start = null, swiped = 0;
+  stage.onclick = (ev) => { if (ev.target === stage && Date.now() - swiped > 400) closeViewer(); };
+  // sideways swipes change the picture, unless it is zoomed in
+  stage.addEventListener('touchstart', (ev) => { start = ev.touches.length === 1 && kind === 'image' && (window.visualViewport?.scale || 1) < 1.05 ? [ev.touches[0].clientX, ev.touches[0].clientY] : null; }, { passive: true });
+  stage.addEventListener('touchmove', (ev) => { if (ev.touches.length > 1) start = null; }, { passive: true });
+  stage.addEventListener('touchend', (ev) => {
+    if (!start) return;
+    const dx = ev.changedTouches[0].clientX - start[0], dy = ev.changedTouches[0].clientY - start[1];
+    start = null;
+    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    swiped = Date.now();
+    step(dx < 0 ? 1 : -1);
+  });
+  show();
+}
+async function readText(e, url, signal) {
+  if (e.size === 0) return ['', false];
+  const r = await fetch(url, { headers: { Range: `bytes=0-${TEXT_MAX - 1}` }, credentials: 'same-origin', cache: 'no-store', signal });
+  if (r.status === 401) { closeViewer(); showLogin(); throw new Error('请先登录'); }
+  if (!r.ok) { const d = await r.json().catch(() => null); throw new Error((d && d.error) || `请求失败（${r.status}）`); }
+  const b = new Uint8Array(await r.arrayBuffer()), cut = e.size > b.length;
+  const type = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : 'utf-8';
+  // stream: a character that is cut off at the end is no error
+  try { return [new TextDecoder(type, { fatal: true }).decode(b, { stream: cut }), cut]; }
+  catch (err) { return [new TextDecoder('gb18030').decode(b), cut]; } // older Chinese Windows files
+}
+
 function showProperties(e) {
   const img = !e.dir && isImg(e.name);
   const kind = e.dir ? (e.job_id ? '任务文件夹' : e.agent_id ? '服务器文件夹' : '文件夹') : img ? '图片文件' : e.kind === 'archive' ? (e.encrypted ? '加密备份快照' : '备份快照') : e.kind === 'checksum' ? 'SHA-256 校验文件' : '文件';
@@ -1525,7 +1929,8 @@ function showProperties(e) {
         ${e.encrypted ? kv('加密', 'AES-256') : ''}
       </div>
       <div class="prop-acts">
-        ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `${img ? `<button class="btn pri" data-a="preview">${icon('image', 15)}查看大图</button>` : ''}<a class="btn ${img ? '' : 'pri'}" ${dlAttrs(driveDl(e.path), e.name, e.size)}>${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享</button>`}
+        ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button><button class="btn" data-a="zip">${icon('download', 15, '', 2.2)}打包下载</button>` : `${viewKind(e.name) ? `<button class="btn pri" data-a="preview">${icon(img ? 'image' : 'file', 15)}${img ? '查看大图' : '在线预览'}</button>` : ''}<a class="btn ${viewKind(e.name) ? '' : 'pri'}" ${dlAttrs(driveDl(e.path), e.name, e.size)}>${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享</button>`}
+        ${canRename(e) ? `<button class="btn" data-a="rename">${icon('pencil', 15)}重命名</button>` : ''}
         <button class="btn" data-a="move">${icon('move', 15)}移动</button>
         <button class="btn" data-a="copy">${icon('copy', 15)}复制</button>
         ${!e.dir && e.kind === 'archive' && e.job_id ? `<button class="btn" data-a="restore">${icon('restore', 15)}还原</button>` : ''}
@@ -1535,31 +1940,34 @@ function showProperties(e) {
     foot: `<button class="btn gray" data-close>关闭</button>`,
   });
   const im = $('#pr-img', d.el);
-  if (im) im.onclick = () => { d.close(); GB.previewImg(e.path, e.name, e.size, e.mtime); };
+  if (im) im.onclick = () => { d.close(); openViewer(e); };
   $$('[data-a]', d.el).forEach(b => b.onclick = () => {
     const a = b.dataset.a;
     d.close();
     ({
       open: () => openEntry(e),
-      preview: () => GB.previewImg(e.path, e.name, e.size, e.mtime),
+      preview: () => openViewer(e),
+      zip: () => downloadEntries([e]),
+      rename: () => renameEntry(e),
       share: () => GB.shareFile(e.path, e.name, e.size),
-      move: () => openFolderPicker(e, 'move'),
-      copy: () => openFolderPicker(e, 'copy'),
+      move: () => openFolderPicker([e], 'move'),
+      copy: () => openFolderPicker([e], 'copy'),
       restore: () => GB.restore(e.job_id, e.name),
       job: () => go('#/jobs/' + e.job_id),
-      del: () => deleteEntry(e),
+      del: () => deleteEntries([e]),
     })[a]?.();
   });
 }
-function openFolderPicker(e, mode) {
-  const isMove = mode === 'move';
-  const srcParent = e.path.includes('/') ? e.path.split('/').slice(0, -1).join('/') : '';
+function openFolderPicker(items, mode) {
+  const isMove = mode === 'move', one = items.length === 1 ? items[0] : null;
+  const srcParent = parentOf(items[0].path);
+  const inside = (p) => items.some(e => e.dir && (p === e.path || p.startsWith(e.path + '/')));
   let cur = srcParent;
   const rootName = S.storage?.root || 'GBackup';
   const labels = Object.assign({}, DV.crumbLabels || {});
   const d = sheet({
     title: isMove ? '移动到文件夹' : '复制到文件夹',
-    sub: `${e.dir ? '文件夹' : '文件'}：${esc(e.label || e.name)}`,
+    sub: one ? `${one.dir ? '文件夹' : '文件'}：${esc(one.label || one.name)}` : `选中的 ${items.length} 项`,
     body: `<div class="fp-bar">
         <div class="crumbs" id="fp-crumbs"></div>
         <button class="btn sm" id="fp-mk">${icon('folder', 14)}新建</button>
@@ -1574,8 +1982,8 @@ function openFolderPicker(e, mode) {
     $$('#fp-crumbs button', d.el).forEach(b => b.onclick = () => load(b.dataset.p));
     const destLabel = [rootName, ...parts.map((p, i) => labels[parts.slice(0, i + 1).join('/')] || p)].join(' / ');
     $('#fp-dest', d.el).textContent = '目标：' + destLabel;
-    const sameMove = isMove && cur === srcParent;
-    const selfSub = e.dir && (cur === e.path || cur.startsWith(e.path + '/'));
+    const sameMove = isMove && items.every(e => parentOf(e.path) === cur);
+    const selfSub = inside(cur);
     const okBtn = $('#fp-ok', d.el);
     okBtn.disabled = sameMove || selfSub;
   };
@@ -1588,7 +1996,7 @@ function openFolderPicker(e, mode) {
       rows.push(`<div class="fp-row" data-go="${esc(up)}">${icon('left', 15, 'muted', 2.2)}<span class="grow muted">返回上一级</span></div>`);
     }
     dirs.forEach(f => {
-      const dis = e.dir && (f.path === e.path || f.path.startsWith(e.path + '/'));
+      const dis = inside(f.path);
       rows.push(`<div class="fp-row${dis ? ' dis' : ''}" data-go="${esc(f.path)}">${FOLDER(24)}<span class="grow ell">${esc(f.label || f.name)}</span>${icon('right', 14, 'muted', 2)}</div>`);
     });
     if (!dirs.length && !cur) list.innerHTML = `<div class="fp-empty">暂无子文件夹，可直接放在根目录或点击右上角新建</div>`;
@@ -1627,39 +2035,7 @@ function openFolderPicker(e, mode) {
   $('#fp-ok', d.el).onclick = () => {
     const dest = cur;
     d.close();
-    if (isMove) {
-      const movedPath = dest ? dest + '/' + e.name : e.name;
-      const moved = Object.assign({}, e, { path: movedPath, _syncing: true });
-      if (DV.sel === e.path) DV.sel = null;
-      if (DV.cache[srcParent]) DV.cache[srcParent].entries = DV.cache[srcParent].entries.filter(x => x.path !== e.path);
-      if (DV.cache[dest]) DV.cache[dest].entries = [moved, ...DV.cache[dest].entries.filter(x => x.path !== movedPath)];
-      if (DV.path === srcParent) { DV.entries = DV.entries.filter(x => x.path !== e.path); drawFiles(true); }
-      else if (DV.path === dest) { DV.entries = [moved, ...DV.entries.filter(x => x.path !== movedPath)]; drawFiles(true); }
-      if (searchingAll()) { dropHit(e.path); drawFiles(true); }
-      setDriveSync(1);
-      api('POST', '/api/drive/move', { from: e.path, to_dir: dest, dir: !!e.dir }).then(() => {
-        moved._syncing = false;
-        if (DV.path === dest) drawFiles(true);
-        toast('已移动');
-        loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
-      }).catch((err) => {
-        if (DV.cache[srcParent]) DV.cache[srcParent].entries = [e, ...DV.cache[srcParent].entries];
-        if (DV.cache[dest]) DV.cache[dest].entries = DV.cache[dest].entries.filter(x => x.path !== movedPath);
-        if (DV.path === srcParent) { DV.entries = [e, ...DV.entries]; drawFiles(true); }
-        else if (DV.path === dest) { DV.entries = DV.entries.filter(x => x.path !== movedPath); drawFiles(true); }
-        if (searchingAll()) runSearch(0);
-        toast('移动失败：' + err.message, 'error');
-      }).finally(() => setDriveSync(-1));
-    } else {
-      setDriveSync(1);
-      api('POST', '/api/drive/copy', { from: e.path, to_dir: dest, dir: !!e.dir }).then(() => {
-        delete DV.cache[dest];
-        if (DV.path === dest) loadDir(true);
-        toast('已复制');
-        loadStorage(true).then(() => { const b = $('#dv-storage'); if (b) b.innerHTML = storageCard(S.storage); });
-      }).catch((err) => toast('复制失败：' + err.message, 'error'))
-        .finally(() => setDriveSync(-1));
-    }
+    transferEntries(isMove ? items.filter(e => parentOf(e.path) !== dest) : items, mode, dest);
   };
   load(cur);
 }
@@ -1703,7 +2079,7 @@ async function pageTrash(el) {
       ${items.length ? `<div class="list">${items.map(it => `<div class="li">
         <div class="lead-ic">${it.dir ? FOLDER(28) : DOC(it.name, 26)}</div>
         <div class="grow">
-          <div class="t ell">${esc(it.name)}</div>
+          <div class="t ell">${esc(it.name)}${it.replaced ? ` <span class="pill orange">${it.dir ? '被替换的文件' : '被同名文件替换'}</span>` : ''}</div>
           <div class="s ell">原位置 ${esc(it.orig_path)}${it.size > 0 ? ' · ' + bytes(it.size) : ''} · ${leftText(it.expires_at)}</div>
         </div>
         <div class="end">
@@ -1726,7 +2102,14 @@ async function pageTrash(el) {
       catch (err) { toast(err.message, 'error'); }
     };
     $$('[data-tr-res]').forEach(b => b.onclick = async () => {
-      try { await busy(b, () => api('POST', `/api/trash/${b.dataset.trRes}/restore`)); data.items = data.items.filter(x => x.id !== b.dataset.trRes); DV.cache = {}; toast('已恢复到原位置'); draw(); S.storage = null; GET('/api/overview').then(updateTop).catch(() => {}); }
+      const it = data.items.find(x => x.id === b.dataset.trRes);
+      try {
+        const r = await busy(b, () => fileOp(`/api/trash/${it.id}/restore`, {}, it.name));
+        if (!r) return;
+        DV.cache = {};
+        toast(r.path === it.orig_path ? '已恢复到原位置' : `已恢复为「${r.path.split('/').pop()}」`);
+        data = await GET('/api/trash').catch(() => ({ ...data, items: data.items.filter(x => x !== it) })); // replacing puts another one here
+        draw(); S.storage = null; GET('/api/overview').then(updateTop).catch(() => {}); }
       catch (err) { toast(err.message, 'error'); }
     });
     $$('[data-tr-del]').forEach(b => b.onclick = async () => {

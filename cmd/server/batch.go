@@ -42,6 +42,7 @@ type uploadBatch struct {
 	done   map[string]bool
 	failed map[string]string
 	err    error
+	moved  bool // an older file went to the recycle bin
 }
 
 var (
@@ -63,6 +64,8 @@ func (b *uploadBatch) logLine(line []byte) {
 		b.failed[l.Object] = truncHeadUTF8(l.Msg, 300)
 	case l.Level == "error" && l.Msg != "" || l.Level == "critical":
 		b.err = errors.New(truncHeadUTF8(l.Msg, 400))
+	case strings.HasPrefix(l.Msg, "Moved"):
+		b.moved = true
 	case l.Object != "" && strings.HasPrefix(l.Msg, "Copied"):
 		b.done[l.Object] = true
 	}
@@ -133,12 +136,13 @@ func unpackBatch(r io.Reader, dir string) (files []string, err error) {
 }
 
 // run copies the unpacked files. A repeated attempt skips what is already there.
-func (b *uploadBatch) run(ctx context.Context, dc *proto.DriveConf, src, dest string, files []string) {
+func (b *uploadBatch) run(ctx context.Context, dc *proto.DriveConf, src, dir, bin string, files []string) {
 	for attempt := 1; ; attempt++ {
 		b.mu.Lock()
 		b.failed, b.err = map[string]string{}, nil
 		b.mu.Unlock()
-		cmd := rcloneCmd(ctx, dc, "copy", src, dest, "--create-empty-src-dirs", "--retries", "1",
+		cmd := rcloneCmd(ctx, dc, "copy", src, proto.JoinRemote(dc.Remote, dir), "--backup-dir", proto.JoinRemote(dc.Remote, trashFolder, bin),
+			"--exclude", "/"+trashFolder+"/**", "--create-empty-src-dirs", "--retries", "1",
 			"--transfers", "6", "--checkers", "6", "--no-update-dir-modtime", "--drive-pacer-min-sleep", "20ms",
 			"--use-json-log", "--log-level", "INFO", "--stats", "0")
 		log := &lineWriter{line: b.logLine}
@@ -241,8 +245,13 @@ func (s *Server) handleDriveBatch(w http.ResponseWriter, r *http.Request) {
 	batches[id] = b
 	batchesMu.Unlock()
 	go func() {
-		b.run(ctx, dc, tmp, proto.JoinRemote(dc.Remote, dir), files)
-		cancel()
+		bin := newID(6)
+		b.run(ctx, dc, tmp, dir, bin, files)
+		if cancel(); b.moved {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			s.adoptReplaced(ctx, dc, bin, dir)
+			cancel()
+		}
 		os.RemoveAll(tmp)
 		invalidateStorage()
 		s.upd.uploadDone()
