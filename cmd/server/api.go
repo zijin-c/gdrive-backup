@@ -649,7 +649,7 @@ func (s *Server) handleDownloadSnapshot(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
-	s.streamFile(w, r, dc, path.Join(folder, name))
+	s.serveDriveFile(w, r, dc, path.Join(folder, name))
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {

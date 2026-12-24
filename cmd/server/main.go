@@ -86,6 +86,7 @@ func main() {
 		go s.cluster.run()
 	}
 
+	removeUploadParts()
 	go s.scheduler()
 
 	mux := http.NewServeMux()

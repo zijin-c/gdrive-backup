@@ -19,6 +19,12 @@ import (
 func TestMain(m *testing.M) {
 	if dir := os.Getenv("GB_FAKE_RCLONE"); dir != "" && len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "lsjson":
+			if strings.HasSuffix(os.Args[2], "missing") {
+				os.Stderr.WriteString("drive went away")
+				os.Exit(1)
+			}
+			os.Stdout.WriteString(`{"Name":"backup.tar","Size":200000,"ModTime":"2026-01-01T00:00:00Z","IsDir":false}`)
 		case "cat":
 			if !strings.HasSuffix(os.Args[2], "missing") {
 				os.Stdout.Write(make([]byte, 100_000))

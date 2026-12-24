@@ -318,6 +318,7 @@ func invalidateStorage() {
 	storageMu.Lock()
 	storageCache = nil
 	storageMu.Unlock()
+	forgetDriveStats()
 }
 
 // cleanDrivePath keeps browsing inside the backup root.
@@ -426,7 +427,7 @@ func (s *Server) handleDriveDownload(w http.ResponseWriter, r *http.Request) {
 	name := path.Base(p)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
-	s.streamFile(w, r, dc, p)
+	s.serveDriveFile(w, r, dc, p)
 }
 
 func (s *Server) handleDrivePreview(w http.ResponseWriter, r *http.Request) {

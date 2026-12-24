@@ -648,9 +648,9 @@ function uploadName(f, used) {
 // ---------- uploads ----------
 // The running upload lives outside the page, so its progress survives browsing to other folders.
 let UP = null;
-const UP_CHUNK = 50 * 1024 * 1024;
+const UP_CHUNK = 16 * 1024 * 1024;
 const joinPath = (...parts) => parts.filter(Boolean).join('/');
-window.addEventListener('beforeunload', (e) => { if (UP) e.preventDefault(); });
+window.addEventListener('beforeunload', (e) => { if (UP || DL) e.preventDefault(); });
 
 function drawUpbar() {
   const bar = $('#dv-upbar'); if (!bar) return;
@@ -665,7 +665,7 @@ function drawUpProgress() {
   UP.live.forEach(n => live += n);
   const sent = UP.sent + live, pct = UP.total > 0 ? Math.min(99, Math.round(sent / UP.total * 100)) : 0;
   t.textContent = UP.cancelled ? '正在取消…' : UP.preparing ? '正在创建文件夹…' : `正在上传 (${Math.min(UP.finished + 1, UP.count)}/${UP.count})：${UP.current}`;
-  $('#up-m').textContent = `${bytes(sent)} / ${bytes(UP.total)}${UP.failed.length ? ` · ${UP.failed.length} 个失败` : ''}`;
+  $('#up-m').textContent = `${bytes(sent)} / ${bytes(UP.total)}${UP.failed.length ? ` · ${UP.failed.length} 个失败` : ''}${UP.retrying ? ' · 网络不稳，正在重试…' : ''}`;
   $('#up-p').style.width = pct + '%';
   $('#up-pct').textContent = pct + '%';
 }
@@ -689,7 +689,7 @@ function sendBlob(up, url, blob, onProg) {
       if (xhr.status === 413) return reject(new Error('分片超过网关请求大小限制'));
       let msg = `上传失败（${xhr.status}）`;
       try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
-      reject(new Error(msg));
+      reject(Object.assign(new Error(msg), { network: flakyStatus(xhr.status) }));
     };
     xhr.onerror = () => reject(Object.assign(new Error('网络中断，上传失败'), { network: true }));
     xhr.onabort = () => reject(new Error('已取消'));
@@ -698,35 +698,214 @@ function sendBlob(up, url, blob, onProg) {
     xhr.send(blob);
   });
 }
-// Connections often drop while the camera is in front; a whole-file upload is safe to repeat.
-async function sendWithRetry(up, ...args) {
+// Answers from a proxy on the way or a panel that is just restarting; the request may work next time.
+const flakyStatus = (c) => c === 408 || c === 429 || (c >= 502 && c <= 504) || (c >= 520 && c <= 530);
+const RETRY_WAITS = [1, 2, 4, 8, 15, 30, 30];
+// Waits before the next attempt, or less when the network comes back or stopped() turns true.
+async function retryPause(n, stopped) {
+  const until = Date.now() + RETRY_WAITS[n] * 1000;
+  let back = false;
+  const on = () => { back = true; };
+  window.addEventListener('online', on);
+  while (Date.now() < until && !back && !stopped()) await new Promise(r => setTimeout(r, 250));
+  window.removeEventListener('online', on);
+}
+// Every upload request is safe to repeat: whole files are only stored when complete, and the panel
+// recognizes a chunk it already has.
+async function withRetry(up, send) {
   for (let n = 0; ; n++) {
-    try { return await sendBlob(up, ...args); }
-    catch (e) { if (!e.network || n >= 2) throw e; await new Promise(r => setTimeout(r, 1000 * (n + 1))); }
+    try { return await send(); }
+    catch (e) {
+      if (!e.network || n >= RETRY_WAITS.length || up.cancelled || up.stop) throw e;
+      up.retrying++; drawUpProgress();
+      await retryPause(n, () => up.cancelled || up.stop);
+      up.retrying--; drawUpProgress();
+      if (up.cancelled) throw new Error('已取消');
+    }
   }
 }
 async function sendItem(up, { file: f, dir, name }, folder, onProg) {
   if (f.size <= UP_CHUNK) {
-    return sendWithRetry(up, `/api/drive/upload?path=${encodeURIComponent(dir)}&name=${encodeURIComponent(name)}`, await readBlob(f, folder), onProg);
+    const blob = await readBlob(f, folder);
+    return withRetry(up, () => sendBlob(up, `/api/drive/upload?path=${encodeURIComponent(dir)}&name=${encodeURIComponent(name)}`, blob, onProg));
   }
   const init = await api('POST', '/api/drive/upload/init', { path: dir, name });
   const step = init.chunk_size || UP_CHUNK, url = `/api/drive/upload/${encodeURIComponent(init.id)}`;
-  try {
-    for (let off = 0; off < f.size; off += step) {
-      await sendBlob(up, url + '/chunk', await readBlob(f.slice(off, Math.min(f.size, off + step)), folder), (n) => onProg(off + n));
+  const live = new Map(); // offset -> bytes sent, finished chunks included
+  let next = 0, failed = null;
+  const prog = (off, n) => { live.set(off, n); let t = 0; live.forEach(v => t += v); onProg(t); };
+  // A few chunks at once keep the line busy while others wait for an answer. None may run further
+  // than that ahead of the oldest open one, because the panel has to keep everything after a gap.
+  const lanes = folder ? 2 : 3, open = new Set();
+  const lane = async () => {
+    while (next < f.size && !failed) {
+      if (open.size && next - Math.min(...open) >= step * 8) { await new Promise(r => setTimeout(r, 200)); continue; }
+      const off = next, end = Math.min(f.size, off + step);
+      next = end; open.add(off);
+      try {
+        const blob = await readBlob(f.slice(off, end), folder);
+        await withRetry(up, () => { if (failed) throw failed; return sendBlob(up, `${url}/chunk?offset=${off}`, blob, (n) => prog(off, Math.min(n, end - off))); });
+        prog(off, end - off);
+      } catch (e) { failed ||= e; }
+      open.delete(off);
     }
-    await api('POST', url + '/finish');
+  };
+  try {
+    await Promise.all(Array.from({ length: lanes }, lane));
+    if (failed) throw failed;
+    // The panel answers "pending" while Drive is still busy storing the file.
+    while ((await withRetry(up, () => postFinish(`${url}/finish?size=${f.size}`))).pending) if (up.cancelled) throw new Error('已取消');
   } catch (err) {
     api('DELETE', url).catch(() => {});
     throw err;
   }
 }
+async function postFinish(url) {
+  let r;
+  try { r = await fetch(url, { method: 'POST', credentials: 'same-origin' }); }
+  catch (e) { throw Object.assign(new Error('网络中断，上传失败'), { network: true }); }
+  const d = await r.json().catch(() => null);
+  if (r.ok && d) return d;
+  throw Object.assign(new Error((d && d.error) || `上传失败（${r.status}）`), { network: r.ok || flakyStatus(r.status) });
+}
+
+// ---------- downloads ----------
+// Large files are fetched over several connections and written straight to disk, and a broken
+// connection continues where it stopped. That needs a file picker with write access (Chrome and
+// Edge on a computer, over HTTPS); everything else is left to the browser, which can resume too.
+let DL = null;
+const DL_MIN = 32 * 1024 * 1024, DL_LANES = 4;
+const driveDl = (path) => '/api/drive/download?path=' + encodeURIComponent(path);
+const snapDl = (id, name) => `/api/jobs/${id}/snapshots/${encodeURIComponent(name)}/download`;
+
+function drawDl() {
+  let el = $('#dlbar');
+  if (!DL) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'dlbar'; el.className = 'upbar';
+    el.innerHTML = `<span class="spin"></span><div class="dl-t"><div class="ell small" style="font-weight:600">${esc(DL.name)}</div><div class="xs muted ell num" id="dl-m"></div></div><div class="ub"><i id="dl-p" style="width:0%"></i></div><button class="iconbtn sm" id="dl-x" title="取消下载" aria-label="取消下载">${icon('x', 14, '', 2.2)}</button>`;
+    document.body.appendChild(el);
+    $('#dl-x').onclick = () => { if (DL) { DL.cancelled = true; DL.ctl.abort(); } };
+  }
+  const now = Date.now();
+  DL.marks.push([now, DL.got]);
+  while (DL.marks.length > 2 && now - DL.marks[0][0] > 5000) DL.marks.shift();
+  const [t0, g0] = DL.marks[0], speed = now > t0 ? (DL.got - g0) / (now - t0) * 1000 : 0;
+  $('#dl-m').textContent = DL.saving ? '正在保存…' : `${bytes(DL.got)} / ${bytes(DL.size)}${DL.retrying ? ' · 网络不稳，正在续传…' : speed > 0 ? ` · ${bytes(speed)}/s` : ''}`;
+  $('#dl-p').style.width = (DL.size ? Math.min(100, DL.got / DL.size * 100) : 0) + '%';
+}
+
+async function download(url, name, size) {
+  const plain = () => { window.location.href = url; };
+  if (!window.showSaveFilePicker || !(size >= DL_MIN)) return plain();
+  if (DL) return toast('已有大文件正在下载，请等它完成', 'error');
+  let handle;
+  try { handle = await window.showSaveFilePicker({ suggestedName: name }); }
+  catch (e) { return e.name === 'AbortError' ? undefined : plain(); }
+  if (DL) return toast('已有大文件正在下载，请等它完成', 'error');
+  const dl = DL = { name, size, got: 0, marks: [], retrying: 0, cancelled: false, saving: false, ctl: new AbortController() };
+  const timer = setInterval(drawDl, 400);
+  drawDl();
+  let out = null, tag = null, next = 0, failed = null;
+  const dead = () => dl.cancelled || !!failed;
+  const sameFile = (t) => { t = (t || '').replace(/^W\//, ''); if (tag === null) tag = t; else if (t !== tag) throw new Error('文件在下载期间被修改了，请重新下载'); };
+  const check = async (r, want) => {
+    if (r.status === want) return;
+    if (r.status === 401) { showLogin(); throw new Error('请先登录'); }
+    const d = await r.json().catch(() => null);
+    throw Object.assign(new Error((d && d.error) || (r.ok ? '服务器不支持分段下载' : `下载失败（${r.status}）`)), { retry: flakyStatus(r.status) });
+  };
+  // Runs one step until it works. Any progress resets the number of attempts.
+  const persist = async (step, progress = () => 0) => {
+    for (let n = 0, last = progress(); ; n++) {
+      try { return await step(); }
+      catch (e) {
+        if (dead()) throw e;
+        const at = progress();
+        if (at > last) { n = 0; last = at; }
+        // fetch reports a lost connection as a TypeError
+        if (!(e.retry || e instanceof TypeError) || n >= RETRY_WAITS.length) throw e;
+        dl.retrying++;
+        await retryPause(n, dead);
+        dl.retrying--;
+        if (dead()) throw e;
+      }
+    }
+  };
+  const opt = (h) => ({ headers: h, credentials: 'same-origin', cache: 'no-store', signal: dl.ctl.signal });
+  try {
+    out = await handle.createWritable();
+    dl.size = await persist(async () => { // one byte, to learn the size; proxies may drop it from HEAD
+      const r = await fetch(url, opt({ Range: 'bytes=0-0' }));
+      if (r.status === 200) { r.body?.cancel(); throw new Error('服务器不支持分段下载'); }
+      await check(r, 206);
+      sameFile(r.headers.get('ETag'));
+      await r.arrayBuffer();
+      const n = +(r.headers.get('Content-Range') || '').split('/')[1];
+      if (!n) throw new Error('服务器不支持分段下载');
+      return n;
+    });
+    const piece = Math.min(64 * 1024 * 1024, Math.max(8 * 1024 * 1024, Math.ceil(dl.size / DL_LANES)));
+    const lane = async () => {
+      while (next < dl.size && !dead()) {
+        let pos = next;
+        const end = next = Math.min(dl.size, next + piece);
+        await persist(async () => {
+          // a line that is up but silent would otherwise hang forever
+          const ctl = new AbortController(), stop = () => ctl.abort();
+          dl.ctl.signal.addEventListener('abort', stop);
+          let stalled = false, seen = Date.now();
+          const guard = setInterval(() => { if (Date.now() - seen > 60000) { stalled = true; stop(); } }, 5000);
+          try {
+            const r = await fetch(url, { ...opt({ Range: `bytes=${pos}-${end - 1}` }), signal: ctl.signal });
+            await check(r, 206);
+            sameFile(r.headers.get('ETag'));
+            if (!(r.headers.get('Content-Range') || '').startsWith(`bytes ${pos}-${end - 1}/`)) throw new Error('服务器返回了错误的分段');
+            const rd = r.body.getReader();
+            while (pos < end) {
+              const { done, value } = await rd.read();
+              if (done) throw Object.assign(new Error('连接中断'), { retry: true });
+              seen = Date.now();
+              try { await out.write({ type: 'write', position: pos, data: value }); }
+              catch (e) { throw new Error(e.name === 'QuotaExceededError' ? '磁盘空间不足' : '写入文件失败：' + e.message); }
+              pos += value.length; dl.got += value.length;
+              seen = Date.now();
+            }
+          } catch (e) {
+            if (stalled) throw Object.assign(new Error('连接长时间没有数据'), { retry: true });
+            throw e;
+          } finally { clearInterval(guard); dl.ctl.signal.removeEventListener('abort', stop); }
+        }, () => pos);
+      }
+    };
+    await Promise.all(Array.from({ length: DL_LANES }, () => lane().catch(e => { failed ||= e; dl.ctl.abort(); })));
+    if (failed) throw failed;
+    if (dl.cancelled) throw new Error('已取消');
+    if (dl.got !== dl.size) throw new Error('文件没有下载完整');
+    dl.saving = true; drawDl();
+    await out.close(); // only now does the file appear under its name
+    out = null;
+    toast(`已下载 ${name}`);
+  } catch (e) {
+    if (out) await out.abort().catch(() => {});
+    if (dl.cancelled) toast('已取消下载', 'info'); else toast(`${name}：${e instanceof TypeError ? '网络中断，下载失败' : e.message}`, 'error');
+  } finally { clearInterval(timer); DL = null; drawDl(); }
+}
+// Links keep their address, so "copy link" and middle clicks work as usual.
+const dlAttrs = (url, name, size) => `href="${esc(url)}" data-dl="${esc(name)}" data-size="${+size || 0}"`;
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-dl]');
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+  e.preventDefault();
+  download(a.getAttribute('href'), a.dataset.dl, +a.dataset.size);
+});
 
 // items: [{file, dir, name}]; dirs: folders to create first. `folder` marks a folder upload.
 async function startUpload(items, { dir, dirs = [], folder = false, done }) {
   if (!items.length && !dirs.length) return;
   if (UP) return toast('已有上传正在进行，请等它完成', 'error');
-  const up = UP = { count: items.length, total: items.reduce((n, x) => n + x.file.size, 0), sent: 0, finished: 0, live: new Map(), xhrs: new Set(), failed: [], current: '', preparing: dirs.length > 0, cancelled: false, stop: false };
+  const up = UP = { count: items.length, total: items.reduce((n, x) => n + x.file.size, 0), sent: 0, finished: 0, live: new Map(), xhrs: new Set(), retrying: 0, failed: [], current: '', preparing: dirs.length > 0, cancelled: false, stop: false };
   drawUpbar();
   let ok = 0, streak = 0, fatal = '';
   try {
@@ -1074,7 +1253,7 @@ GB.previewImg = (filePath, fileName, fileSize = 0, mtime = '') => {
   el.innerHTML = `<div class="lb-top">
       <div class="grow" style="min-width:0"><div class="nm">${esc(fileName)}</div>${fileSize > 0 ? `<div class="sz">${bytes(fileSize)}</div>` : ''}</div>
       <button class="btn sm" id="lb-sh">${icon('share', 14)}分享</button>
-      <a class="btn sm" href="/api/drive/download?path=${encodeURIComponent(filePath)}">${icon('download', 14)}下载</a>
+      <a class="btn sm" ${dlAttrs(driveDl(filePath), fileName, fileSize)}>${icon('download', 14)}下载</a>
       <button class="iconbtn" id="lb-x" title="关闭">${icon('x', 18, '', 2.2)}</button>
     </div>
     <div class="lb-stage" id="lb-st"><img src="${url}" alt="${esc(fileName)}"></div>`;
@@ -1087,14 +1266,14 @@ GB.previewImg = (filePath, fileName, fileSize = 0, mtime = '') => {
 function openEntry(e) {
   if (e.dir) go('#/drive/' + encodeURIComponent(e.path));
   else if (isImg(e.name)) GB.previewImg(e.path, e.name, e.size, e.mtime);
-  else window.location.href = '/api/drive/download?path=' + encodeURIComponent(e.path);
+  else download(driveDl(e.path), e.name, e.size);
 }
 function entryActions(e) {
   const a = [];
   if (e.dir) a.push({ icon: 'folder', label: '打开', run: () => openEntry(e) });
   else {
     if (isImg(e.name)) a.push({ icon: 'image', label: '预览图片', run: () => GB.previewImg(e.path, e.name, e.size, e.mtime) });
-    a.push({ icon: 'download', label: '下载', run: () => { window.location.href = '/api/drive/download?path=' + encodeURIComponent(e.path); } });
+    a.push({ icon: 'download', label: '下载', run: () => download(driveDl(e.path), e.name, e.size) });
     a.push({ icon: 'share', label: '分享链接…', run: () => GB.shareFile(e.path, e.name, e.size) });
   }
   if (!e.dir && e.kind === 'archive' && e.job_id) a.push({ icon: 'restore', label: '还原到服务器…', run: () => GB.restore(e.job_id, e.name) });
@@ -1151,7 +1330,7 @@ function showProperties(e) {
         ${e.encrypted ? kv('加密', 'AES-256') : ''}
       </div>
       <div class="prop-acts">
-        ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `${img ? `<button class="btn pri" data-a="preview">${icon('image', 15)}查看大图</button>` : ''}<a class="btn ${img ? '' : 'pri'}" href="/api/drive/download?path=${encodeURIComponent(e.path)}">${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享</button>`}
+        ${e.dir ? `<button class="btn pri" data-a="open">${icon('folder', 15)}打开</button>` : `${img ? `<button class="btn pri" data-a="preview">${icon('image', 15)}查看大图</button>` : ''}<a class="btn ${img ? '' : 'pri'}" ${dlAttrs(driveDl(e.path), e.name, e.size)}>${icon('download', 15, '', 2.2)}下载</a><button class="btn" data-a="share">${icon('share', 15)}分享</button>`}
         <button class="btn" data-a="move">${icon('move', 15)}移动</button>
         <button class="btn" data-a="copy">${icon('copy', 15)}复制</button>
         ${!e.dir && e.kind === 'archive' && e.job_id ? `<button class="btn" data-a="restore">${icon('restore', 15)}还原</button>` : ''}
@@ -1525,7 +1704,7 @@ GB.runJob = async (id, btn) => {
 
 GB.snapMenu = (e, id, folder, name, size) => ctxMenu(e.clientX, e.clientY, [
   { icon: 'share', label: '分享链接', run: () => GB.shareFile(folder + '/' + name, name, size) },
-  { icon: 'download', label: '下载', run: () => { location.href = `/api/jobs/${id}/snapshots/${encodeURIComponent(name)}/download`; } },
+  { icon: 'download', label: '下载', run: () => download(snapDl(id, name), name, size) },
   '-',
   { icon: 'trash', label: '删除', danger: true, run: () => GB.deleteSnap(id, name) },
 ]);
@@ -1545,7 +1724,7 @@ async function pageJob(el, id) {
           <div class="end">${i === 0 ? '<span class="pill green hide-m">最新</span>' : ''}<button class="btn sm" onclick="GB.restore(${jsArg(id)},${jsArg(s.name)})">${icon('restore', 13)}还原</button>
             <button class="iconbtn sm only-m" title="更多" onclick="event.stopPropagation();GB.snapMenu(event,${jsArg(id)},${jsArg(j.folder)},${jsArg(s.name)},${s.size || 0})">${icon('more', 18)}</button>
             <button class="iconbtn sm hide-m" title="分享链接" onclick="GB.shareFile(${jsArg(j.folder + '/' + s.name)},${jsArg(s.name)},${s.size || 0})">${icon('share', 16)}</button>
-            <a class="iconbtn sm hide-m" title="下载" href="/api/jobs/${id}/snapshots/${encodeURIComponent(s.name)}/download">${icon('download', 16)}</a>
+            <a class="iconbtn sm hide-m" title="下载" ${dlAttrs(snapDl(id, s.name), s.name, s.size)}>${icon('download', 16)}</a>
             <button class="iconbtn sm hide-m" title="删除" onclick="GB.deleteSnap(${jsArg(id)},${jsArg(s.name)})">${icon('trash', 16)}</button></div></div>`).join('')}</div>
         <div class="list-f">${snaps.length} 份 · 合计 ${bytes(snaps.reduce((a, s) => a + s.size, 0))} · 保留最近 ${j.keep_last} 份 · <a class="link" href="#/drive/${encodeURIComponent(j.folder)}">在云盘中查看</a></div>`;
     } else if (tab === 'runs') {

@@ -180,8 +180,10 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, name := sh.Path, sh.Name
-	sh.Downloads++
-	s.st.Save()
+	if firstRequest(r) {
+		sh.Downloads++
+		s.st.Save()
+	}
 	s.st.mu.Unlock()
 
 	dc, err := s.driveConf()
@@ -201,6 +203,8 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+		s.serveDriveFile(w, r, dc, p)
+		return
 	}
 	s.streamFile(w, r, dc, p)
 }
