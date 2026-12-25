@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -146,6 +147,7 @@ type Store struct {
 	dir  string
 	S    State
 	rev  int64 // bumped by every Save, tells standby panels when to sync
+	bad  error // why the last Save did not reach the disk
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -184,8 +186,9 @@ func (st *Store) normalize() {
 	}
 }
 
-// Save must be called with mu held.
-func (st *Store) Save() {
+// Save must be called with mu held. When it fails the panel goes on with what it has in memory, and
+// the next Save may work; but a restart would lose the changes, so the user has to know.
+func (st *Store) Save() error {
 	st.rev++
 	if len(st.S.Runs) > maxRuns {
 		drop := st.S.Runs[:len(st.S.Runs)-maxRuns]
@@ -200,11 +203,18 @@ func (st *Store) Save() {
 			delete(st.S.Sessions, k)
 		}
 	}
-	b, _ := json.MarshalIndent(&st.S, "", "  ")
-	tmp := st.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err == nil {
-		os.Rename(tmp, st.path)
+	b, err := json.MarshalIndent(&st.S, "", "  ")
+	if err == nil {
+		tmp := st.path + ".tmp"
+		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+			err = os.Rename(tmp, st.path)
+		}
 	}
+	if err != nil && (st.bad == nil || st.bad.Error() != err.Error()) {
+		log.Printf("数据没有保存到磁盘，重启后会丢失: %v", err)
+	}
+	st.bad = err
+	return err
 }
 
 func (st *Store) logPath(runID string) string {

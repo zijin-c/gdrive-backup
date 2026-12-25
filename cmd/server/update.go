@@ -345,6 +345,9 @@ func (s *Server) applyUpdate(rel release) {
 		}
 		s.st.mu.Lock() // nothing may be half written when the process is replaced
 		defer s.st.mu.Unlock()
+		if err := s.st.Save(); err != nil { // the new process starts from the file
+			return fmt.Errorf("数据无法保存到磁盘，现在重启会丢失最近的改动：%v", err)
+		}
 		rcd.stop() // it would survive the switch
 		startInstalled(s.dataDir)
 		return errors.New("无法启动新版本，详情见面板日志")

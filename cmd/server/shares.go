@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"log"
 	"net/http"
 	"net/url"
 	"path"
@@ -102,8 +103,15 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.mu.Lock()
 	s.st.S.Shares = append(s.st.S.Shares, sh)
-	s.st.Save()
+	err = s.st.Save()
+	if err != nil {
+		s.st.S.Shares = s.st.S.Shares[:len(s.st.S.Shares)-1]
+	}
 	s.st.mu.Unlock()
+	if err != nil { // it would be gone after the next restart
+		writeErr(w, 500, "分享没有创建，数据无法保存到磁盘："+err.Error())
+		return
+	}
 	writeJSON(w, 200, shareView{Share: sh, URL: shareURL(s.publicURL(r), sh), Expired: false})
 }
 
@@ -119,6 +127,7 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 	s.st.S.Shares = kept
 	s.st.Save()
 	s.st.mu.Unlock()
+	log.Printf("分享 %q 已从 %s 取消", id, clientIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

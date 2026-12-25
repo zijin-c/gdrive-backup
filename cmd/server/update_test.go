@@ -173,7 +173,7 @@ func TestUpdateRestartsIntoNewBuild(t *testing.T) {
 	releases(t, release{Commit: c2, Stamp: 200, Version: "9"}, bin, "")
 	const addr = "127.0.0.1:28997"
 	cmd := exec.Command(old)
-	cmd.Env = append(os.Environ(), "GB_ADDR="+addr, "GB_DATA="+filepath.Join(dir, "data"), "GB_ADMIN_PASSWORD=test-password")
+	cmd.Env = append(os.Environ(), "GB_ADDR="+addr, "GB_DATA="+filepath.Join(dir, "data"), "GB_ADMIN_PASSWORD=test-password", "GB_DEV_REMOTE="+dir)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -208,6 +208,10 @@ func TestUpdateRestartsIntoNewBuild(t *testing.T) {
 		t.Fatal("timeout: " + what)
 	}
 	wait("login", func() bool { c, _ := call("POST", "/api/login", `{"password":"test-password"}`); return c == 200 })
+	var share struct{ ID string }
+	if code, body := call("POST", "/api/shares", `{"path":"f.txt","size":5}`); code != 200 || json.Unmarshal([]byte(body), &share) != nil {
+		t.Fatalf("%d %s", code, body)
+	}
 	if code, body := call("POST", "/api/update", "{}"); code != 200 {
 		t.Fatalf("%d %s", code, body)
 	}

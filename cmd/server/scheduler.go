@@ -70,7 +70,7 @@ func (s *Server) schedTick() {
 	var wake []string
 	var offline []string
 	s.st.mu.Lock()
-	changed := false
+	changed := s.st.bad != nil // try again
 	for _, j := range s.st.S.Jobs {
 		if !j.Enabled || j.Schedule.Kind == "manual" {
 			continue

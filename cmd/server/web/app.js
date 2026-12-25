@@ -569,11 +569,12 @@ async function pageOverview(el) {
     const failing = mx.filter(j => j.last_status === 'failed');
     const days = ov.chart.map(d => d.date);
     let banner = '';
-    if (!ov.drive_configured) banner = `<div class="banner">${tileIcon('cloud', 'blue', 'bi', 24)}<div><h4>连接你的 Google Workspace</h4><p>上传服务账号密钥并选择共享云端硬盘，只需几分钟。</p></div><a class="btn pri" href="#/settings">开始</a></div>`;
+    if (ov.save_error) banner = `<div class="banner">${tileIcon('alert', 'red', 'bi', 24)}<div><h4>面板的数据无法保存到磁盘</h4><p>最近的改动在重启或更新后会丢失，请检查服务器的磁盘空间和数据目录权限。${esc(ov.save_error)}</p></div></div>`;
+    else if (!ov.drive_configured) banner = `<div class="banner">${tileIcon('cloud', 'blue', 'bi', 24)}<div><h4>连接你的 Google Workspace</h4><p>上传服务账号密钥并选择共享云端硬盘，只需几分钟。</p></div><a class="btn pri" href="#/settings">开始</a></div>`;
     else if (!ov.agents.total) banner = `<div class="banner">${tileIcon('server', 'green', 'bi', 24)}<div><h4>添加第一台服务器</h4><p>在服务器上运行一行命令安装 Agent，它会自动出现在这里。</p></div><button class="btn pri" onclick="GB.addAgent()">添加</button></div>`;
     else if (failing.length) banner = `<div class="banner">${tileIcon('alert', 'red', 'bi', 24)}<div><h4>${failing.length} 个任务最近一次备份失败</h4><p>${failing.slice(0, 3).map(j => esc(j.name)).join('、')}${failing.length > 3 ? ' 等' : ''}</p></div><button class="btn" onclick="GB.askAI('最近有备份失败了，帮我分析原因并给出修复办法。')">${icon('sparkle', 15)}让助手看看</button></div>`;
     el.innerHTML = `<div class="page${silent ? ' no-anim' : ''}">
-      <div class="ph"><div><h1>${greet()}</h1><div class="sub">${healthLine(ov, ov.drive_configured && ov.agents.total > 0 && failing.length > 0)}</div></div>
+      <div class="ph"><div><h1>${greet()}</h1><div class="sub">${healthLine(ov, !ov.save_error && ov.drive_configured && ov.agents.total > 0 && failing.length > 0)}</div></div>
         <div class="acts"><button class="btn" onclick="GB.addAgent()">${icon('plus', 15, '', 2.2)}服务器</button><button class="btn pri" onclick="GB.editJob()">${icon('plus', 15, '', 2.2)}备份任务</button></div></div>
       ${banner}
       <div id="ov-storage">${storageCard(S.storage, true)}</div>

@@ -161,6 +161,10 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		recent = append(recent, s.runViewLocked(rn))
 	}
+	saveErr := ""
+	if s.st.bad != nil {
+		saveErr = s.st.bad.Error()
+	}
 	upcoming := []jobView{}
 	for _, j := range s.st.S.Jobs {
 		if j.Enabled && !j.NextRun.IsZero() && j.Schedule.Kind != "manual" {
@@ -231,6 +235,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"ai_ready":         s.st.S.Settings.AIKey != "",
 		"trash_count":      len(s.st.S.Trash),
 		"drive_configured": derr == nil,
+		"save_error":       saveErr,
 		"drive_error":      errString(derr),
 	})
 }
