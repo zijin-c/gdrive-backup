@@ -281,11 +281,68 @@ function sheet({ title, sub = '', body = '', foot = '', size = '', flush = false
     onClose && onClose();
   } };
   root.addEventListener('click', (e) => { if (e.target.classList.contains('sheet-wrap') || e.target.classList.contains('veil') || e.target.closest('[data-close]')) L.close(); });
+  dragToClose($('.s-head', root), $('.sheet', root), () => L.close());
   $('#layers').appendChild(root);
   layers.push(L);
+  guardBack();
   setTimeout(() => { const f = $('[autofocus]', root); f && f.focus(); }, 60);
   return L;
 }
+
+// Phones: a sheet can be pulled down by its header.
+function dragToClose(head, box, close) {
+  let y0 = null, t0 = 0, dy = 0;
+  head.addEventListener('touchstart', (e) => {
+    if (innerWidth > 800 || e.touches.length > 1 || e.target.closest('button')) return;
+    y0 = e.touches[0].clientY; t0 = Date.now(); dy = 0;
+  }, { passive: true });
+  head.addEventListener('touchmove', (e) => {
+    if (y0 === null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    box.style.animation = 'none'; box.style.transition = 'none'; // the entrance animation would win over the transform
+    box.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  const end = (e) => {
+    if (y0 === null) return;
+    y0 = null;
+    if (!dy) return;
+    const away = e.type === 'touchend' && (dy > 110 || (dy > 30 && dy / (Date.now() - t0) > .5));
+    box.style.transition = `transform ${away ? '.22s ease-in' : '.3s ease-out'}`;
+    box.style.transform = away ? 'translateY(100%)' : 'none';
+    if (away) close();
+  };
+  head.addEventListener('touchend', end);
+  head.addEventListener('touchcancel', end);
+}
+
+// Phones: going back closes what is open instead of leaving the page. While something is open
+// there is one extra history entry with the same address; it is skipped once nothing is.
+let guarded = !!history.state?.guard, guardHash = location.hash;
+function guardBack() {
+  if (guarded || !isTouchUI()) return;
+  history.pushState({ guard: 1 }, '');
+  guarded = true; guardHash = location.hash;
+}
+const overlayOpen = () => !!(VIEW || $('#ctx') || layers.length || S.aiOpen);
+function closeOverlay() {
+  if (VIEW) closeViewer();
+  else if ($('#ctx')) closeCtx();
+  else if (layers.length) layers[layers.length - 1].close();
+  else if (S.aiOpen) GB.toggleAI(false);
+  else return false;
+  return true;
+}
+window.addEventListener('popstate', (e) => {
+  const left = guarded && !e.state?.guard && location.hash === guardHash;
+  guarded = !!e.state?.guard;
+  if (guarded) guardHash = location.hash;
+  if (!left) return;
+  if (!closeOverlay()) {
+    if (!$('#selbar')) return history.back();
+    setMulti(false);
+  }
+  if (overlayOpen() || $('#selbar')) guardBack();
+});
 
 function confirmDlg({ title, body, ok = '确定', danger = false, requireText = '' }) {
   return new Promise((resolve) => {
@@ -322,6 +379,7 @@ function ctxMenu(x, y, items, entry) {
   document.body.appendChild(veil);
   m.innerHTML = (entry ? `<div class="ctx-h"><b class="ell">${esc(entry.label || entry.name)}</b>${entry.dir || entry.size < 0 ? '' : `<span>${bytes(entry.size)}</span>`}</div>` : '') + items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}" class="${it.danger ? 'red' : ''}">${icon(it.icon, 15)}${esc(it.label)}</button>`).join('');
   document.body.appendChild(m);
+  guardBack();
   const r = m.getBoundingClientRect();
   m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
@@ -332,13 +390,7 @@ document.addEventListener('click', (e) => { if (!e.target.closest('#ctx')) close
 window.addEventListener('blur', closeCtx);
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && (VIEW || $('#ctx') || layers.length || S.aiOpen)) {
-    e.preventDefault(); // handled: it must not also end the selection below
-    if (VIEW) closeViewer();
-    else if ($('#ctx')) closeCtx();
-    else if (layers.length) layers[layers.length - 1].close();
-    else GB.toggleAI(false);
-  }
+  if (e.key === 'Escape' && closeOverlay()) e.preventDefault(); // handled: it must not also end the selection below
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.me) { e.preventDefault(); GB.toggleAI(); }
 });
 
@@ -1367,7 +1419,7 @@ function drawFiles(noAnim = false) {
     return;
   }
   if (!list.length) {
-    box.innerHTML = `<div class="empty"><div class="art">${ficon(DV.q ? 'search' : 'cloud', 28)}</div><h4>${DV.q ? '没有找到' : DV.path ? '这个文件夹是空的' : '云盘里还没有备份'}</h4><p>${DV.q ? '换个关键词试试' : DV.path ? '右键可新建文件夹，或把文件、文件夹拖进来上传' : '运行一次备份任务，或右键新建文件夹 / 上传本地文件。'}</p></div>`;
+    box.innerHTML = `<div class="empty"><div class="art">${ficon(DV.q ? 'search' : 'cloud', 28)}</div><h4>${DV.q ? '没有找到' : DV.path ? '这个文件夹是空的' : '云盘里还没有备份'}</h4><p>${DV.q ? '换个关键词试试' : isTouchUI() ? '用上面的按钮上传文件或新建文件夹' : DV.path ? '右键可新建文件夹，或把文件、文件夹拖进来上传' : '运行一次备份任务，或右键新建文件夹 / 上传本地文件。'}</p></div>`;
     return;
   }
   const key = (e) => esc(e.path);
@@ -1383,11 +1435,11 @@ function drawFiles(noAnim = false) {
   const byPath = new Map(list.map(e => [e.path, e]));
   $$('[data-p]', box).forEach(n => {
     const e = byPath.get(n.dataset.p);
-    let lpTimer = null, lpFired = false, touching = false;
+    let lpTimer = null, lpFired = false, touching = false, lpX = 0, lpY = 0;
     const menu = (x, y) => {
       const many = DV.picks.has(e.path) && DV.picks.size > 1 ? picked() : null;
       if (!many && !DV.multi) pickEntry(e.path);
-      ctxMenu(x, y, many ? manyActions(many) : entryActions(e), many ? null : e);
+      ctxMenu(x, y, many ? manyActions(many) : singleActions(e), many ? null : e);
     };
     const more = $('.row-more', n);
     if (more) more.onclick = (ev) => { ev.stopPropagation(); const r = more.getBoundingClientRect(); menu(r.right, r.bottom + 4); };
@@ -1395,6 +1447,7 @@ function drawFiles(noAnim = false) {
       lpFired = false;
       if (ev.target.closest('.row-more')) return;
       touching = true;
+      lpX = ev.touches[0].clientX; lpY = ev.touches[0].clientY;
       lpTimer = setTimeout(() => {
         lpFired = true;
         navigator.vibrate?.(12);
@@ -1402,7 +1455,9 @@ function drawFiles(noAnim = false) {
         pickEntry(e.path, { toggle: true });
       }, 450);
     };
-    n.ontouchmove = () => { clearTimeout(lpTimer); };
+    n.ontouchmove = (ev) => { // a resting finger is never quite still
+      if (Math.hypot(ev.touches[0].clientX - lpX, ev.touches[0].clientY - lpY) > 10) clearTimeout(lpTimer);
+    };
     n.ontouchend = n.ontouchcancel = () => { clearTimeout(lpTimer); setTimeout(() => { touching = false; }, 50); };
     n.onclick = (ev) => {
       if (lpFired) { lpFired = false; ev.preventDefault(); return; }
@@ -1447,6 +1502,11 @@ function entryActions(e) {
   a.push({ icon: 'trash', label: '移入回收站…', danger: true, run: () => deleteEntries([e]) });
   return a;
 }
+// Choosing something for the one selected item ends the selection.
+const singleActions = (e) => entryActions(e).map(it => it === '-' ? it : { ...it, run: () => {
+  if (DV.multi && DV.picks.size === 1 && DV.picks.has(e.path)) setMulti(false);
+  it.run();
+} });
 // ---------- names that are taken ----------
 const splitName = (name, dir) => {
   const m = dir ? null : name.match(/^(.+?)((?:\.tar\.(?:zst|gz)(?:\.enc)?)|\.[^.]+)$/i);
@@ -1649,6 +1709,7 @@ function drawSelbar() {
     bar.id = 'selbar'; bar.className = 'selbar';
     document.body.appendChild(bar);
     document.body.classList.add('selecting');
+    guardBack();
   }
   const list = picked(), n = list.length, size = list.reduce((s, e) => s + Math.max(0, e.size), 0), off = n ? '' : ' disabled';
   bar.innerHTML = `<div class="sb-n"><b>已选 ${n} 项</b>${size ? `<span>${bytes(size)}</span>` : ''}</div>
@@ -1659,11 +1720,11 @@ function drawSelbar() {
     const r = b.getBoundingClientRect();
     ({
       all: () => { const all = sortedEntries(); DV.picks = new Set(DV.picks.size === all.length ? [] : all.map(e => e.path)); showPicks(); },
-      down: () => downloadEntries(list),
+      down: () => { setMulti(false); downloadEntries(list); },
       move: () => openFolderPicker(list, 'move'),
       copy: () => openFolderPicker(list, 'copy'),
       del: () => deleteEntries(list),
-      more: () => ctxMenu(r.left, r.top - 320, entryActions(list[0]), list[0]),
+      more: () => ctxMenu(r.left, r.top - 320, singleActions(list[0]), list[0]),
       x: () => setMulti(false),
     })[b.dataset.a]();
   });
@@ -1741,6 +1802,7 @@ function openViewer(entry) {
     <div class="lb-stage" id="lb-st"></div>
     ${list.length > 1 ? `<button class="lb-nav prev" aria-label="上一个">${icon('left', 22, '', 2.2)}</button><button class="lb-nav next" aria-label="下一个">${icon('right', 22, '', 2.2)}</button>` : ''}`;
   document.body.appendChild(el);
+  guardBack();
   const stage = $('#lb-st', el), view = VIEW = { el, ctl: new AbortController(), step };
   const problem = (msg, e) => {
     stage.innerHTML = `<div class="lb-msg"><p>${esc(msg)}</p><button class="btn">${icon('download', 14)}下载</button></div>`;
@@ -2579,7 +2641,7 @@ GB.shareFile = (filePath, fileName, fileSize = 0) => {
         <div class="seg" id="sh-exp"><button type="button" data-h="24">24 小时</button><button type="button" data-h="168" class="on">7 天</button><button type="button" data-h="720">30 天</button><button type="button" data-h="0">永久有效</button></div>
       </div></div>
       <div class="group" style="margin-bottom:0"><div class="list-h">访问保护（可选）</div><div class="box">
-        <div class="igrp"><input class="inp mono" id="sh-code" placeholder="留空表示公开直链，无需提取码" maxlength="32" autocomplete="off"><button type="button" class="btn" id="sh-rand">随机提取码</button></div>
+        <div class="igrp"><input class="inp mono" id="sh-code" placeholder="留空则无需提取码" maxlength="32" autocomplete="off"><button type="button" class="btn" id="sh-rand">随机提取码</button></div>
         <div class="help" style="margin-top:8px">获得链接的人可以直接打开网页查看并下载该文件；随时可在「设置 → 外链分享」中取消。</div>
       </div></div>
     </div><div id="sh-done" style="display:none" class="stack"></div>`,
@@ -2593,13 +2655,14 @@ GB.shareFile = (filePath, fileName, fileSize = 0) => {
       const sh = await busy(e.currentTarget, () => api('POST', '/api/shares', { path: filePath, size: fileSize, expire_hours: expire, code: E('#sh-code').value.trim() }));
       E('#sh-form').style.display = 'none';
       const done = E('#sh-done');
+      const canSend = isTouchUI() && !!navigator.share; // the phone's own share menu; the link is copied anyway
       done.style.display = '';
       done.innerHTML = `<div class="note ok">${ficon('check', 16)}<div><b>分享链接已创建</b>${sh.code ? ` · 已自动附带提取码 <code style="font-weight:700">${esc(sh.code)}</code>，打开即可直接下载` : ' · 公开直链'}</div></div>
         <div class="code" style="padding-right:52px">${esc(sh.url)}<button class="iconbtn cp" id="sh-cp" title="复制">${icon('copy', 15)}</button></div>
-        <div class="row" style="justify-content:flex-end"><a class="btn" href="${esc(sh.url)}" target="_blank" rel="noopener">${icon('link', 14)}打开预览</a><button class="btn pri" id="sh-cpall">${icon('copy', 14)}复制直链</button></div>`;
+        <div class="row" style="justify-content:flex-end"><a class="btn" href="${esc(sh.url)}" target="_blank" rel="noopener">${icon('link', 14)}打开预览</a><button class="btn pri" id="sh-cpall">${canSend ? `${icon('share', 14)}发送给…` : `${icon('copy', 14)}复制直链`}</button></div>`;
       $('.s-foot', d.el).innerHTML = `<button class="btn pri" data-close>完成</button>`;
       E('#sh-cp').onclick = () => copyText(sh.url);
-      E('#sh-cpall').onclick = () => copyText(sh.url);
+      E('#sh-cpall').onclick = () => canSend ? navigator.share({ title: fileName, url: sh.url }).catch((err) => { if (err.name !== 'AbortError') copyText(sh.url); }) : copyText(sh.url);
       copyText(sh.url);
     } catch (err) { toast(err.message, 'error'); }
   };
@@ -3082,6 +3145,7 @@ GB.toggleAI = (force) => {
   if (ex) ex.remove();
   const w = document.createElement('div'); w.className = 'chatwin' + (AI.big ? ' big' : ''); w.id = 'chatwin';
   document.body.appendChild(w);
+  guardBack();
   renderChat(true);
   setTimeout(() => $('#cw-in')?.focus(), 120);
 };
