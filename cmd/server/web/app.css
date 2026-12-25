@@ -934,21 +934,25 @@ svg.i.fill { stroke-width: 0; }
 
 /* ---------- phones: sheets and the selection bar ---------- */
 @media (max-width: 800px) {
+  :root { --glide: cubic-bezier(.32, .72, 0, 1); } /* quick start, long soft landing */
   html:has(.sheet-wrap, .ctx:not(.out), .chatwin, .lb-veil) { overflow: hidden; } /* the page behind stays put */
   .s-body, .ctx, .lb-text { overscroll-behavior: contain; }
   .sheet { position: relative; }
   .s-head { padding-top: 22px; touch-action: none; user-select: none; -webkit-user-select: none; }
   .s-head::before { content: ""; position: absolute; top: 7px; left: 50%; width: 36px; height: 5px; margin-left: -18px; border-radius: 5px; background: var(--fill); }
-  .sheet.out { animation: down-sheet .22s ease-in forwards; }
+  .sheet.out { animation: down-sheet .32s var(--glide) forwards; }
   @keyframes down-sheet { to { transform: translateY(100%); } }
-  /* blurring what is behind a moving layer costs phones too much: they get plain colours */
-  .veil, .ctx, .selbar, .selecting .side { backdrop-filter: none; -webkit-backdrop-filter: none; }
-  .veil { background: rgba(0, 0, 0, .4); }
-  .selbar { background: var(--card); }
-  .ctx { animation: up-ctx .26s var(--out) both; will-change: transform; }
-  .ctx.out { animation: down-ctx .2s ease-in forwards; pointer-events: none; }
-  .ctx-veil { will-change: opacity; }
-  .ctx-veil.out { animation: fade-out .2s ease forwards; pointer-events: none; }
+  /* only the still layer behind blurs the page; blurring behind a moving one makes phones stutter */
+  .ctx-veil { background: rgba(0, 0, 0, .22); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  :root[data-theme="dark"] .ctx-veil { background: rgba(0, 0, 0, .5); }
+  .ctx { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  body:has(.ctx, .sheet-wrap) .selbar { background: var(--card); backdrop-filter: none; -webkit-backdrop-filter: none; } /* it is behind the blur itself */
+  .veil, .ctx-veil { animation: fade .4s ease both; }
+  .veil.out, .ctx-veil.out { animation: fade-out .32s ease forwards; pointer-events: none; }
+  .sheet, .ctx { will-change: transform; }
+  .sheet { animation: up-sheet .5s var(--glide) both; }
+  .ctx { animation: up-ctx .5s var(--glide) both; }
+  .ctx.out { animation: down-ctx .32s var(--glide) forwards; pointer-events: none; }
   @keyframes down-ctx { to { transform: translateY(calc(100% + 16px)); } }
   @keyframes fade-out { to { opacity: 0; } }
   /* a tap answers at once, and no highlight stays behind under the finger */
@@ -959,8 +963,8 @@ svg.i.fill { stroke-width: 0; }
   @keyframes up-ctx { from { transform: translateY(calc(100% + 16px)); } }
   .chatwin { height: 88dvh !important; }
 
-  .selbar { animation: up-ctx .3s var(--out) both; }
-  .side { transition: transform .25s var(--out); }
+  .selbar { animation: up-ctx .45s var(--glide) both; }
+  .side { transition: transform .35s var(--glide); }
   .selecting .side { transform: translateY(100%); } /* the selection bar takes the place of the tabs */
   .selecting #dv-files { margin-bottom: 60px; }
   .selecting #dlbar { bottom: calc(136px + env(safe-area-inset-bottom)); }

@@ -277,7 +277,7 @@ function sheet({ title, sub = '', body = '', foot = '', size = '', flush = false
     L.closing = true;
     $('.veil', root).classList.add('out'); $('.sheet', root).classList.add('out');
     layers.splice(layers.indexOf(L), 1);
-    setTimeout(() => root.remove(), 220);
+    setTimeout(() => root.remove(), innerWidth > 800 ? 220 : 330);
     onClose && onClose();
   } };
   root.addEventListener('click', (e) => { if (e.target.classList.contains('sheet-wrap') || e.target.classList.contains('veil') || e.target.closest('[data-close]')) L.close(); });
@@ -307,7 +307,7 @@ function dragToClose(head, box, close) {
     y0 = null;
     if (!dy) return;
     const away = e.type === 'touchend' && (dy > 110 || (dy > 30 && dy / (Date.now() - t0) > .5));
-    box.style.transition = `transform ${away ? '.22s ease-in' : '.3s ease-out'}`;
+    box.style.transition = `transform ${away ? '.32s' : '.4s'} cubic-bezier(.32, .72, 0, 1)`;
     box.style.transform = away ? 'translateY(100%)' : 'none';
     if (away) close();
   };
@@ -391,7 +391,7 @@ function closeCtx() {
     if (innerWidth > 800) return n.remove();
     n.removeAttribute('id'); // closed from here on; it only has to slide away
     n.classList.add('out');
-    setTimeout(() => n.remove(), 200);
+    setTimeout(() => n.remove(), 330);
   });
 }
 document.addEventListener('click', (e) => { if (!e.target.closest('#ctx')) closeCtx(); });
