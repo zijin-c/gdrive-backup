@@ -185,13 +185,14 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		LastStatus string    `json:"last_status"`
 		LastSize   int64     `json:"last_size"`
 		LastRun    time.Time `json:"last_run"`
+		NextRun    time.Time `json:"next_run"`
 		Active     string    `json:"active"`
 	}
 	matrix := []mrow{}
 	for _, j := range s.st.S.Jobs {
 		v := s.jobViewLocked(j)
 		row := mrow{ID: j.ID, Name: j.Name, AgentName: v.AgentName, Enabled: j.Enabled, Days: make([]string, 14),
-			LastStatus: j.LastStatus, LastSize: j.LastSize, LastRun: j.LastRun, Active: v.Active}
+			LastStatus: j.LastStatus, LastSize: j.LastSize, LastRun: j.LastRun, NextRun: j.NextRun, Active: v.Active}
 		for _, rn := range s.st.S.Runs {
 			if rn.JobID != j.ID || rn.Type != "backup" || (rn.Status != "success" && rn.Status != "failed") {
 				continue

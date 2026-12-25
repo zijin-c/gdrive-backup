@@ -539,19 +539,27 @@ function storageCard(s, compact) {
       ${compact ? `<a class="btn sm" href="#/drive">管理${icon('right', 13, '', 2.2)}</a>` : `<button class="btn sm" id="st-refresh">${icon('refresh', 13)}刷新</button>`}
     </div>
     <div class="sbar">${segs.map(g => `<i title="${esc(g.name)} · ${bytes(g.bytes)}" style="width:${Math.max(.6, g.bytes / base * 100)}%;background:${g.color}"></i>`).join('')}</div>
-    <div class="legend">${segs.map(g => `<span><i style="background:${g.color}"></i>${esc(g.name)} <b>${bytes(g.bytes)}</b></span>`).join('')}${s.total > 0 ? `<span><i style="background:var(--fill)"></i>可用 <b>${bytes(s.free || (s.total - s.used))}</b></span>` : ''}${!segs.length ? '<span>还没有备份文件</span>' : ''}</div>
+    <div class="legend">${segs.map(g => `<span><i style="background:${g.color}"></i>${esc(g.name)} <b>${bytes(g.bytes)}</b></span>`).join('')}${!segs.length ? '<span>还没有备份文件</span>' : ''}</div>
     ${s.total > 0 ? '' : `<div class="xs faint" style="margin-top:10px">${s.scope === 'shared_drive' ? '共享云端硬盘使用 Workspace 组织的共享存储池，没有单独的容量上限。' : ''}</div>`}
     ${s.error ? `<div class="note err" style="margin-top:12px">${icon('alert', 15)}<div>${esc(s.error)}</div></div>` : ''}
   </div>`;
 }
-function ringCard(rate) {
-  const r = 44, c = 2 * Math.PI * r, v = rate === null ? 0 : rate;
-  return `<div class="card ring-card"><div class="ring-wrap"><svg width="112" height="112" viewBox="0 0 112 112"><circle cx="56" cy="56" r="${r}" fill="none" stroke="var(--green-soft)" stroke-width="12"/><circle id="ring-arc" cx="56" cy="56" r="${r}" fill="none" stroke="var(--green)" stroke-width="12" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c}" data-off="${c * (1 - v / 100)}" transform="rotate(-90 56 56)"/></svg>
-    <div class="rv"><span class="rn">${rate === null ? '—' : `${rate.toFixed(rate >= 99.95 ? 0 : 1)}<small>%</small>`}</span></div></div><div class="rt"><div class="rk">30 天备份成功率</div><div class="rs">${rate === null ? '还没有运行记录' : rate >= 99.95 ? '全部成功' : rate >= 95 ? '整体正常' : '需要关注'}</div></div></div>`;
+// the state of everything in one line, problems first; failed backups are left out when the banner reports them
+function healthLine(ov, bannerFailed) {
+  const { total, online } = ov.agents, off = total - online, running = ov.runs24h.running;
+  const failing = (ov.matrix || []).filter(j => j.last_status === 'failed').length;
+  const parts = [];
+  if (failing && !bannerFailed) parts.push(`${failing} 个任务备份失败`);
+  if (off) parts.push(`${off} 台服务器离线`);
+  if (running) parts.push(`${running} 个任务运行中`);
+  if (!parts.length && bannerFailed) return '';
+  if (!parts.length) parts.push(!total ? '还没有添加服务器' : (ov.matrix || []).some(j => valid(j.last_run)) ? '服务器在线，备份正常' : '服务器在线');
+  const dot = failing && !bannerFailed ? 'failed' : off ? 'queued' : running ? 'running' : total ? 'success' : '';
+  return `<span class="dot ${dot}"></span><span>${parts.join(' · ')}</span>`;
 }
 
 async function pageOverview(el) {
-  let first = true, lastSig = '';
+  let lastSig = '';
   const draw = (ov, silent = false) => {
     const sig = JSON.stringify(ov);
     if (silent && sig === lastSig) return;
@@ -559,40 +567,27 @@ async function pageOverview(el) {
     updateTop(ov);
     const mx = ov.matrix || [];
     const failing = mx.filter(j => j.last_status === 'failed');
-    const offline = ov.agents.total - ov.agents.online;
-    const rate = ov.success_rate < 0 ? null : ov.success_rate;
     const days = ov.chart.map(d => d.date);
-    const b7 = bytes(ov.bytes7d).split(' ');
     let banner = '';
     if (!ov.drive_configured) banner = `<div class="banner">${tileIcon('cloud', 'blue', 'bi', 24)}<div><h4>连接你的 Google Workspace</h4><p>上传服务账号密钥并选择共享云端硬盘，只需几分钟。</p></div><a class="btn pri" href="#/settings">开始</a></div>`;
     else if (!ov.agents.total) banner = `<div class="banner">${tileIcon('server', 'green', 'bi', 24)}<div><h4>添加第一台服务器</h4><p>在服务器上运行一行命令安装 Agent，它会自动出现在这里。</p></div><button class="btn pri" onclick="GB.addAgent()">添加</button></div>`;
     else if (failing.length) banner = `<div class="banner">${tileIcon('alert', 'red', 'bi', 24)}<div><h4>${failing.length} 个任务最近一次备份失败</h4><p>${failing.slice(0, 3).map(j => esc(j.name)).join('、')}${failing.length > 3 ? ' 等' : ''}</p></div><button class="btn" onclick="GB.askAI('最近有备份失败了，帮我分析原因并给出修复办法。')">${icon('sparkle', 15)}让助手看看</button></div>`;
     el.innerHTML = `<div class="page${silent ? ' no-anim' : ''}">
-      <div class="ph"><div><h1>${greet()}</h1><div class="sub">${new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}${ov.runs24h.running ? ` · <span style="color:var(--blue)">${ov.runs24h.running} 个任务运行中</span>` : ''}</div></div>
+      <div class="ph"><div><h1>${greet()}</h1><div class="sub">${healthLine(ov, ov.drive_configured && ov.agents.total > 0 && failing.length > 0)}</div></div>
         <div class="acts"><button class="btn" onclick="GB.addAgent()">${icon('plus', 15, '', 2.2)}服务器</button><button class="btn pri" onclick="GB.editJob()">${icon('plus', 15, '', 2.2)}备份任务</button></div></div>
       ${banner}
-      <div class="hero"><div id="ov-storage">${storageCard(S.storage, true)}</div>${ringCard(rate)}</div>
-      <div class="grid g3" style="margin-top:16px">
-        <div class="card pad stat"><div class="k">${tileIcon('server', 'green', 'ic', 18)}服务器</div><div class="v">${ov.agents.online}<small>/ ${ov.agents.total} 在线</small></div><div class="f">${ov.agents.total ? (offline ? `<span class="bad">${offline} 台离线</span>` : '全部在线') : '还没有添加'}</div></div>
-        <div class="card pad stat"><div class="k">${tileIcon('activity', 'blue', 'ic', 18)}24 小时备份</div><div class="v">${ov.runs24h.success + ov.runs24h.failed}<small>次</small></div><div class="f">成功 ${ov.runs24h.success} · <span class="${ov.runs24h.failed ? 'bad' : ''}">失败 ${ov.runs24h.failed}</span></div></div>
-        <div class="card pad stat"><div class="k">${tileIcon('cloudup', 'purple', 'ic', 18)}近 7 天上传</div><div class="v">${b7[0]}<small>${b7[1]}</small></div><div class="f">${ov.jobs.enabled} 个任务按计划运行</div></div>
-      </div>
-      <div class="sec-t"><h2>任务健康度</h2><span class="aside">最近 14 天</span><div class="r hide-m legend"><span><i style="background:var(--green)"></i>成功</span><span><i style="background:var(--red)"></i>失败</span><span><i style="background:var(--fill)"></i>未运行</span></div></div>
+      <div id="ov-storage">${storageCard(S.storage, true)}</div>
+      <div class="ov-cols"><div>
+      <div class="sec-t"><h2>备份任务</h2><div class="r"><a class="link" href="#/jobs">全部</a></div></div>
       ${mx.length ? `<div class="card" style="padding:8px 0"><table class="matrix" id="mx">
         ${mx.map(j => `<tr>
-          <td class="nm"><a href="#/jobs/${j.id}"><div class="t ell">${esc(j.name)}${j.enabled ? '' : ' <span class="pill orange">已暂停</span>'}</div><div class="s ell">${esc(j.agent_name)}</div></a></td>
-          <td><div class="cells">${j.days.map((s, i) => `<span class="cell ${s} ${i === 13 ? 'today' : ''}" data-j="${esc(j.name)}" data-d="${days[i]}" data-s="${s}"></span>`).join('')}</div></td>
-          <td class="end">${j.active ? st(j.active) : `<div class="t">${j.last_size ? bytes(j.last_size) : '—'}</div><div class="s">${valid(j.last_run) ? ago(j.last_run) : '从未运行'}</div>`}</td></tr>`).join('')}
+          <td class="nm"><a href="#/jobs/${j.id}"><div class="t ell">${esc(j.name)}</div><div class="s ell">${esc(j.agent_name)}</div></a></td>
+          <td><div class="cells">${j.days.map((s, i) => `<span class="cell ${s}" data-j="${esc(j.name)}" data-d="${days[i]}" data-s="${s}"></span>`).join('')}</div></td>
+          <td class="end">${j.active ? st(j.active) : !j.enabled ? '<span class="pill orange">已暂停</span>' : valid(j.next_run) ? `下次 ${dayLabel(j.next_run)} ${hm(j.next_run)}` : '仅手动'}</td></tr>`).join('')}
       </table></div>` : `<div class="card empty"><div class="art">${ficon('archive', 28)}</div><h4>还没有备份任务</h4><p>选一台服务器，勾选要备份的目录或数据库，设定计划即可。</p><button class="btn pri" onclick="GB.editJob()">新建任务</button></div>`}
-      <div class="grid gmain" style="margin-top:0">
-        <div><div class="sec-t"><h2>最近运行</h2><div class="r"><a class="link" href="#/runs">全部</a></div></div>
-          ${ov.recent.length ? `<div class="list">${ov.recent.slice(0, 6).map(runRow).join('')}</div>` : `<div class="card empty mini"><p>还没有运行记录</p></div>`}</div>
-        <div><div class="sec-t"><h2>接下来</h2></div>
-          ${ov.upcoming.length ? `<div class="list">${ov.upcoming.map(j => `<div class="li go" onclick="GB.go('#/jobs/${j.id}')"><div><div class="tl-time">${hm(j.next_run)}</div><div class="tl-day">${dayLabel(j.next_run)}</div></div><div class="grow"><div class="t ell">${esc(j.name)}</div><div class="s ell">${esc(j.agent_name)}</div></div><span class="xs faint">${until(j.next_run)}</span></div>`).join('')}</div>` : `<div class="card empty mini"><p>没有定时计划中的任务</p></div>`}</div>
-      </div>
+      </div>${ov.recent.length ? `<div><div class="sec-t"><h2>最近运行</h2><div class="r"><a class="link" href="#/runs">全部</a></div></div>
+      <div class="list">${ov.recent.slice(0, 5).map(runRow).join('')}</div></div>` : ''}</div>
     </div>`;
-    if (silent) { const a = $('#ring-arc'); if (a) a.style.strokeDashoffset = a.dataset.off; }
-    else requestAnimationFrame(() => { const a = $('#ring-arc'); if (a) setTimeout(() => a.style.strokeDashoffset = a.dataset.off, first ? 120 : 0); first = false; });
     bindMatrixTip();
   };
   draw(await GET('/api/overview'));
@@ -614,7 +609,7 @@ function bindMatrixTip() {
 }
 
 function runRow(r) {
-  const sub = r.status === 'failed' ? `<span style="color:var(--red)">${esc(r.error)}</span>` : r.status === 'running' ? (PHASE[r.phase] || '运行中') + (r.bytes ? ' · ' + bytes(r.bytes) : '') : `${esc(r.agent_name || '')} · ${r.trigger === 'manual' ? '手动' : '定时'}`;
+  const sub = r.status === 'failed' ? `<span style="color:var(--red)">${esc(r.error)}</span>` : r.status === 'running' ? (PHASE[r.phase] || '运行中') + (r.bytes ? ' · ' + bytes(r.bytes) : '') : `${esc(r.agent_name || '')}${r.trigger === 'manual' ? ' · 手动' : ''}`;
   return `<div class="li go ind" onclick="GB.showRun('${r.id}')">${stIcon(r.status)}<div class="grow"><div class="t ell">${r.type === 'restore' ? '还原 · ' : ''}${esc(r.job_name || '已删除的任务')}</div><div class="s ell">${sub}</div></div>
     <div class="end"><div style="text-align:right"><div class="small num">${r.size ? bytes(r.size) : r.bytes ? bytes(r.bytes) : ''}</div><div class="xs faint">${ago(r.created)}</div></div>${icon('right', 15, 'chev', 2.2)}</div></div>`;
 }
@@ -948,6 +943,9 @@ document.addEventListener('click', (e) => {
 const BATCH_FILES = 100, BATCH_BYTES = 16 * 1024 * 1024;
 // Units under way at once, and how many of them may be large files, which take the panel more memory.
 const UP_UNITS = 4, UP_LARGE = 3;
+// Batches under way, those included that arrived and wait for the panel to store them in Drive. This
+// keeps the line busy meanwhile, and limits what piles up on the panel's disk.
+const UP_BATCHES = 8;
 // The panel unpacks batches to its disk, where a name can have 255 bytes; Drive takes longer ones.
 const batchable = (p) => !p.includes('\\') && p.split('/').every(x => x === x.trim() && x !== '.' && x !== '..' && new TextEncoder().encode(x).length <= 240);
 // Files to send on their own, the largest first so that none is left over at the end, and batches.
@@ -974,19 +972,23 @@ function uploadUnits(items) {
   return { single: single.sort((a, b) => b.file.size - a.file.size), batches };
 }
 // entries: [{path, blob}] or [{path, dir: true}], relative to dir.
-// Resolves to {path: error} for the files that Drive refused.
-async function sendBatch(up, dir, entries, onProg, onDone) {
+// Calls onSent once the panel has everything, and resolves to {path: error} for the files that Drive
+// refused when the rest is stored.
+async function sendBatch(up, dir, entries, onProg, onDone, onSent = () => {}) {
   const head = new TextEncoder().encode(JSON.stringify(entries.map(e => e.dir ? { path: e.path, dir: true } : { path: e.path, size: e.blob.size })));
   const len = new Uint8Array(4);
   new DataView(len.buffer).setUint32(0, head.length);
-  const body = new Blob([len, head, ...entries.filter(e => !e.dir).map(e => e.blob)]);
+  let body = new Blob([len, head, ...entries.filter(e => !e.dir).map(e => e.blob)]);
   const url = '/api/drive/batch/' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
   try {
-    let r = await withSlot(up, () => withRetry(up, () => sendBlob(up, url + '?path=' + encodeURIComponent(dir), body, (n) => onProg(Math.max(0, n - head.length - 4)))));
-    while (r?.pending) {
+    let r = await withSlot(up, () => withRetry(up, () => sendBlob(up, url + '?nowait=1&path=' + encodeURIComponent(dir), body, (n) => onProg(Math.max(0, n - head.length - 4)))));
+    body = null; // may be 16 MB
+    onSent();
+    for (let n = 0; r?.pending; n++) {
       if (up.cancelled) throw new Error('已取消');
       onDone(r.done);
-      r = await withRetry(up, () => callOnce('GET', url));
+      await new Promise(r => setTimeout(r, n < 4 ? 250 : 1000));
+      r = await withRetry(up, () => callOnce('GET', url + '?nowait=1'));
     }
     return r?.failed || {};
   } catch (e) {
@@ -1024,7 +1026,10 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
   const { single, batches } = uploadUnits(fatal ? [] : items);
   const many = items.length > 1; // failures of several files are listed together at the end
   let large = 0;
-  const sendUnit = async (unit) => {
+  const open = new Set(); // batches not yet stored
+  // Large files take the panel's memory, so next to them there are no more batches than workers.
+  const room = () => open.size < (large ? UP_UNITS - large : UP_BATCHES);
+  const sendUnit = async (unit, onSent) => {
     const size = unit.reduce((n, it) => n + it.file.size, 0), entries = [], errs = new Map();
     let shown = 0;
     const show = (n) => { up.finished += n - shown; shown = n; drawUpProgress(); };
@@ -1035,7 +1040,7 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
       catch (e) { errs.set(it, e.message); }
     }
     try {
-      const bad = entries.length ? await sendBatch(up, dir, entries, (n) => { up.live.set(unit, Math.min(n, size)); drawUpProgress(); }, (n) => show(Math.min(n, unit.length - 1))) : {};
+      const bad = entries.length ? await sendBatch(up, dir, entries, (n) => { up.live.set(unit, Math.min(n, size)); drawUpProgress(); }, (n) => show(Math.min(n, unit.length - 1)), () => { entries.length = 0; onSent(); }) : {};
       unit.forEach(it => { const m = bad[inDir(joinPath(it.dir, it.name))]; if (m) errs.set(it, m); });
       if (errs.size < unit.length) streak = 0;
     } catch (err) {
@@ -1055,10 +1060,14 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
     while (!up.cancelled && !up.stop) {
       const it = large < UP_LARGE ? single.shift() : null;
       if (!it) {
+        if (!batches.length) return; // large files that still wait are taken by the workers sending one now
+        if (!room()) { await new Promise(r => setTimeout(r, 100)); continue; }
         const unit = batches.shift();
-        if (!unit) return; // large files that still wait are taken by the workers sending one now
         up.current = unit[0].name;
-        await sendUnit(unit);
+        await new Promise(sent => {
+          const p = sendUnit(unit, sent).finally(() => { open.delete(p); sent(); });
+          open.add(p);
+        });
         continue;
       }
       large++;
@@ -1083,6 +1092,7 @@ async function startUpload(items, { dir, dirs = [], folder = false, done }) {
     }
   };
   await Promise.all(Array.from({ length: UP_UNITS }, worker));
+  await Promise.all(open);
   if (!up.cancelled) [...single, ...batches.flat()].forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' }));
   if (up.stop) UPQ.splice(0).forEach(([rest]) => rest.forEach(it => up.failed.push({ ...it, error: '未上传（前面连续失败，已停止）' })));
   UP = null;
@@ -2063,8 +2073,8 @@ function drawExtra() {
   const max = Math.max(...s.jobs.map(j => j.bytes), 1);
   const colorOf = (j) => { const i = s.agents.findIndex(a => a.key === j.group); return PAL[(i < 0 ? 7 : i) % PAL.length]; };
   box.innerHTML = `<div class="grid g2" style="margin-top:0">
-    <div><div class="sec-t"><h2>按任务占用</h2><span class="aside">${s.snapshots} 个快照 · ${s.files} 个文件</span></div>
-      <div class="list">${s.jobs.slice(0, 8).map(j => `<div class="usage-row"><span class="dot" style="background:${colorOf(j)}"></span><div style="width:34%;min-width:0"><div class="ell" style="font-weight:500;font-size:var(--fs-base)">${esc(j.name)}</div><div class="xs faint">${j.files} 个文件</div></div><div class="ub"><i style="width:${j.bytes / max * 100}%;background:${colorOf(j)}"></i></div><span class="small num" style="width:70px;text-align:right">${bytes(j.bytes)}</span></div>`).join('')}</div></div>
+    <div><div class="sec-t"><h2>按任务占用</h2></div>
+      <div class="list">${s.jobs.slice(0, 8).map(j => `<div class="usage-row"><span class="dot" style="background:${colorOf(j)}"></span><div style="width:34%;min-width:0"><div class="ell" style="font-weight:500;font-size:var(--fs-base)">${esc(j.name)}</div></div><div class="ub"><i style="width:${j.bytes / max * 100}%;background:${colorOf(j)}"></i></div><span class="small num" style="width:70px;text-align:right">${bytes(j.bytes)}</span></div>`).join('')}</div></div>
     <div><div class="sec-t"><h2>最大的快照</h2>${s.trashed ? `<span class="aside">回收站 ${bytes(s.trashed)}</span>` : ''}</div>
       <div class="list">${s.largest.map(f => `<div class="li go" data-lp="${esc(f.path)}"><div class="lead-ic">${DOC(f.name, 26)}</div><div class="grow"><div class="t ell" style="font-size:var(--fs-base)">${esc(f.name)}</div><div class="s">${fmt(f.mtime)}</div></div><span class="small num">${bytes(f.size)}</span></div>`).join('')}</div></div>
   </div>`;
@@ -2084,11 +2094,11 @@ async function pageTrash(el) {
       return d <= 0 ? '即将自动清理' : `${d} 天后自动清理`;
     };
     el.innerHTML = `<div class="page">
-      <div class="ph"><div><h1>回收站</h1><div class="sub">删除的文件默认保留 ${days} 天，到期后自动彻底清理</div></div>
+      <div class="ph"><div><h1>回收站</h1></div>
         <div class="acts">${items.length ? `<button class="btn red" id="tr-empty">${icon('trash', 15)}清空回收站</button>` : ''}</div></div>
       <div class="card pad" style="margin-bottom:20px">
         <div class="row wrap" style="gap:12px">
-          <div class="grow" style="min-width:200px"><div style="font-weight:600">自动清理保留时长</div><div class="xs muted">新移入回收站的文件将保留设定天数</div></div>
+          <div class="grow" style="min-width:200px"><div style="font-weight:600">保留时长</div><div class="xs muted">到期后彻底删除，对新移入的文件生效</div></div>
           <div class="seg" id="tr-pre">${presets.map(n => `<button type="button" data-d="${n}" class="${days === n ? 'on' : ''}">${n} 天</button>`).join('')}</div>
           <div class="row" style="gap:6px"><input class="inp num" id="tr-days" type="number" min="1" max="3650" value="${days}" style="width:76px;text-align:center"><span class="small muted">天</span><button class="btn sm pri" id="tr-save">保存</button></div>
         </div>
@@ -2159,7 +2169,7 @@ async function pageAgents(el) {
     if (silent && sig === lastSig) return;
     lastSig = sig;
     el.innerHTML = `<div class="page${silent ? ' no-anim' : ''}">
-      <div class="ph"><div><h1>服务器</h1><div class="sub">${agents.length ? `${agents.filter(a => a.online).length} 台在线，共 ${agents.length} 台 · ` : ''}Agent 主动连接面板，无需开放端口</div>${agents.some(a => oldAgent(a)) ? `<div class="small" style="color:var(--orange);margin-top:6px">${agents.filter(a => oldAgent(a)).map(a => esc(a.name)).join('、')} 的 Agent 不是最新版本，请在这些服务器上重新运行安装命令</div>` : ''}</div>
+      <div class="ph"><div><h1>服务器</h1>${agents.some(a => oldAgent(a)) ? `<div class="small" style="color:var(--orange);margin-top:6px">${agents.filter(a => oldAgent(a)).map(a => esc(a.name)).join('、')} 的 Agent 不是最新版本，请在这些服务器上重新运行安装命令</div>` : ''}</div>
         <div class="acts"><button class="btn pri" onclick="GB.addAgent()">${icon('plus', 15, '', 2.2)}添加服务器</button></div></div>
       ${agents.length ? `<div class="list">${agents.map(a => `<div class="li go ind" onclick="GB.go('#/agents/${a.id}')" style="min-height:66px">${avatar(a.name)}
           <div class="grow"><div class="t ell">${esc(a.name)}</div><div class="s ell">${esc(a.hostname || '尚未连接')}${a.os ? ' · ' + esc(shortOS(a.os)) : ''}</div></div>
@@ -2234,7 +2244,7 @@ async function pageAgent(el, id) {
         <div><div class="list-h">信息</div><div class="list">${kv('IP 地址', esc(a.ip || '—'))}${kv('系统', esc(shortOS(a.os)))}${kv('内核', esc(a.kernel || '—'))}${kv('架构', esc(a.arch || '—'))}${kv('最后心跳', ago(a.last_seen))}</div></div>
         <div><div class="list-h">软件与存储</div><div class="list">${kv('Agent 版本', esc(a.version || '—'))}${kv('rclone', esc(a.rclone || '未安装'))}${kv('根分区', a.disk_size ? `${bytes(a.disk_free)} 可用，共 ${bytes(a.disk_size)}` : '—')}<div class="kv"><span class="k">工具</span><span class="v"><span class="tags" style="justify-content:flex-end">${(a.tools || []).filter(t => !['tar', 'gzip'].includes(t)).map(t => `<span class="tag">${esc(t)}</span>`).join('') || '—'}</span></span></div></div></div>
       </div>
-      <div class="sec-t"><h2>备份任务</h2><span class="aside">${d.jobs.length} 个</span></div>
+      <div class="sec-t"><h2>备份任务</h2></div>
       ${d.jobs.length ? jobsList(d.jobs, false) : `<div class="card empty mini"><p>这台服务器还没有备份任务</p></div>`}
       <div class="sec-t"><h2>最近运行</h2></div>
       ${d.runs.length ? `<div class="list">${d.runs.slice(0, 8).map(runRow).join('')}</div>` : `<div class="card empty mini"><p>暂无记录</p></div>`}
@@ -2282,7 +2292,7 @@ async function pageJobs(el) {
     lastSig = sig;
     const list = jobs.filter(j => !q || (j.name + j.agent_name + (j.paths || []).join(' ')).toLowerCase().includes(q.toLowerCase()));
     el.innerHTML = `<div class="page${silent ? ' no-anim' : ''}">
-      <div class="ph"><div><h1>备份任务</h1><div class="sub">${jobs.length} 个任务 · ${jobs.filter(j => j.enabled).length} 个按计划运行</div></div>
+      <div class="ph"><div><h1>备份任务</h1></div>
         <div class="acts">${jobs.length > 3 ? `<div class="search hide-m" style="width:220px">${icon('search', 15)}<input class="inp" id="jq" placeholder="搜索" value="${esc(q)}"></div>` : ''}
           <button class="btn pri" onclick="GB.editJob()">${icon('plus', 15, '', 2.2)}新建任务</button></div></div>
       ${jobs.length ? (list.length ? jobsList(list) : '<div class="card empty mini"><p>没有匹配的任务</p></div>') :
@@ -2601,7 +2611,7 @@ async function pageRuns(el) {
     if (silent && sig === lastSig) return;
     lastSig = sig;
     el.innerHTML = `<div class="page${silent ? ' no-anim' : ''}">
-      <div class="ph"><div><h1>运行记录</h1><div class="sub">备份与还原的执行历史</div></div>
+      <div class="ph"><div><h1>运行记录</h1></div>
         <div class="acts"><div class="seg" id="rf">${[['', '全部'], ['running', '运行中'], ['success', '成功'], ['failed', '失败']].map(([v, l]) => `<button data-v="${v}" class="${f === v ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
       ${runs.length ? `<div class="list">${runs.map(runRow).join('')}</div>` : `<div class="card empty mini"><p>没有记录</p></div>`}
     </div>`;

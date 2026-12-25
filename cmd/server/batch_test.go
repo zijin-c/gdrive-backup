@@ -92,3 +92,68 @@ func TestBatchUpload(t *testing.T) {
 		t.Errorf("%d uploads still counted", n)
 	}
 }
+
+// A batch that has to wait for others is answered at once, can be cancelled, and leaves nothing behind.
+func TestBatchQueue(t *testing.T) {
+	drive := t.TempDir()
+	t.Setenv("GB_FAKE_RCLONE", drive)
+	t.Setenv("GB_RCLONE", os.Args[0])
+	t.Setenv("GB_DEV_REMOTE", "x:")
+	s := testServer(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /{id}", s.handleDriveBatch)
+	mux.HandleFunc("GET /{id}", s.handleDriveBatchStatus)
+	mux.HandleFunc("DELETE /{id}", s.handleDriveBatchStatus)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	call := func(method, id string) (int, string) {
+		req, _ := http.NewRequest(method, srv.URL+"/"+id, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var b bytes.Buffer
+		b.ReadFrom(resp.Body)
+		return resp.StatusCode, b.String()
+	}
+	body := string(packBatch([]batchItem{{Path: "f", Size: 1}}, "x"))
+	held := 0
+	defer func() {
+		for ; held > 0; held-- {
+			<-batchSlot
+		}
+	}()
+	for ; held < batchRuns; held++ {
+		batchSlot <- struct{}{}
+	}
+	const waits, dropped = "queuedbatchwaits", "queuedbatchcancel"
+	for _, id := range []string{waits, dropped} {
+		start := time.Now()
+		if code, out := post(t, srv.URL+"/"+id+"?nowait=1", "", body); code != 202 {
+			t.Fatalf("%s: %d %s", id, code, out)
+		}
+		if d := time.Since(start); d > batchAnswer/2 {
+			t.Errorf("nowait took %s", d)
+		}
+	}
+	call("DELETE", dropped)
+	if code, out := call("GET", dropped); code != 400 || !strings.Contains(out, "中断") {
+		t.Errorf("cancelled: %d %s", code, out)
+	}
+	if code, _ := call("GET", waits+"?nowait=1"); code != 202 {
+		t.Errorf("ran without a free slot: %d", code)
+	}
+	<-batchSlot
+	held--
+	code, out := call("GET", waits)
+	for deadline := time.Now().Add(20 * time.Second); code == 202 && time.Now().Before(deadline); {
+		code, out = call("GET", waits)
+	}
+	if code != 200 {
+		t.Errorf("after a slot was free: %d %s", code, out)
+	}
+	if n := s.upd.uploads; n != 0 {
+		t.Errorf("%d uploads still counted", n)
+	}
+}

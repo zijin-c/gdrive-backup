@@ -26,6 +26,7 @@ const (
 	batchPart     = "gbackup-batch-*"
 	batchAnswer   = 2 * time.Second // then the browser asks again, and shows the progress meanwhile
 	batchKeep     = 15 * time.Minute
+	batchRuns     = 4 // batches stored in Drive at once; the others wait on the panel's disk
 )
 
 type batchItem struct {
@@ -48,6 +49,7 @@ type uploadBatch struct {
 var (
 	batchesMu sync.Mutex
 	batches   = map[string]*uploadBatch{}
+	batchSlot = make(chan struct{}, batchRuns)
 	batchID   = regexp.MustCompile(`^[a-z0-9]{16,40}$`)
 )
 
@@ -246,7 +248,15 @@ func (s *Server) handleDriveBatch(w http.ResponseWriter, r *http.Request) {
 	batchesMu.Unlock()
 	go func() {
 		bin := newID(6)
-		b.run(ctx, dc, tmp, dir, bin, files)
+		select {
+		case batchSlot <- struct{}{}:
+			b.run(ctx, dc, tmp, dir, bin, files)
+			<-batchSlot
+		case <-ctx.Done(): // cancelled while it waited
+			b.mu.Lock()
+			b.err = errors.New("上传已中断")
+			b.mu.Unlock()
+		}
 		if cancel(); b.moved {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			s.adoptReplaced(ctx, dc, bin, dir)
@@ -281,13 +291,18 @@ func (s *Server) handleDriveBatchStatus(w http.ResponseWriter, r *http.Request) 
 	b.answer(w, r)
 }
 
+// answer waits a moment for the batch to be stored, unless the browser asks for nowait: it needs its
+// few connections for the next batches.
 func (b *uploadBatch) answer(w http.ResponseWriter, r *http.Request) {
-	pending := false
+	pending, wait := false, batchAnswer
+	if r.URL.Query().Has("nowait") {
+		wait = 50 * time.Millisecond
+	}
 	select {
 	case <-b.ready:
 	case <-r.Context().Done():
 		return
-	case <-time.After(batchAnswer):
+	case <-time.After(wait):
 		pending = true
 	}
 	b.mu.Lock()
