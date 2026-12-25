@@ -988,3 +988,74 @@ svg.i.fill { stroke-width: 0; }
   .main > .wrap, .side { zoom: 1.15; }
   .side { height: calc(100vh / 1.15); }
 }
+
+/* ---------- liquid glass ----------
+   One material for everything that floats: a clear body, a lit rim and a soft shadow.
+   app.js adds --lens (light bending at the edge) where the browser can draw it. */
+:root {
+  --lg: linear-gradient(135deg, rgba(255, 255, 255, .7), rgba(255, 255, 255, .5) 45%, rgba(255, 255, 255, .62));
+  --lg-thick: linear-gradient(160deg, rgba(255, 255, 255, .9), rgba(250, 250, 252, .82));
+  --lg-rim: inset 0 0 0 .5px rgba(255, 255, 255, .75), inset 1px 1.5px 1px -.5px #fff, inset -1px -1px 1px -.5px rgba(255, 255, 255, .85), inset 0 -8px 14px -10px rgba(255, 255, 255, .9);
+  --lg-drop: 0 0 0 .5px rgba(0, 0, 0, .07), 0 2px 6px rgba(0, 0, 0, .05), 0 12px 36px rgba(0, 0, 0, .14);
+  --lg-fx: blur(16px) saturate(1.9);
+  --lg-pick: rgba(0, 0, 0, .07);
+  --amb-1: rgba(64, 156, 255, .16); --amb-2: rgba(120, 110, 255, .1); --amb-3: rgba(48, 200, 210, .1);
+}
+:root[data-theme="dark"] {
+  --lg: linear-gradient(135deg, rgba(72, 72, 78, .62), rgba(38, 38, 42, .55) 45%, rgba(52, 52, 58, .6));
+  --lg-thick: linear-gradient(160deg, rgba(50, 50, 54, .9), rgba(30, 30, 33, .86));
+  --lg-rim: inset 0 0 0 .5px rgba(255, 255, 255, .1), inset 1px 1.5px 1px -.5px rgba(255, 255, 255, .38), inset -1px -1px 1px -.5px rgba(255, 255, 255, .2), inset 0 -8px 14px -10px rgba(255, 255, 255, .14);
+  --lg-drop: 0 0 0 .5px rgba(0, 0, 0, .5), 0 12px 40px rgba(0, 0, 0, .5);
+  --lg-pick: rgba(255, 255, 255, .13);
+  --amb-1: rgba(10, 100, 230, .2); --amb-2: rgba(94, 92, 230, .13); --amb-3: rgba(48, 160, 180, .1);
+}
+/* a little colour behind the page, or glass has nothing to show */
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: radial-gradient(620px 520px at 0 8%, var(--amb-1), transparent 70%), radial-gradient(560px 520px at 4% 100%, var(--amb-3), transparent 70%), radial-gradient(900px 480px at 100% 0, var(--amb-2), transparent 70%); }
+
+.ctx, .selbar, .tip, #dlbar { background: var(--lg); box-shadow: var(--lg-rim), var(--lg-drop); backdrop-filter: var(--lg-fx); -webkit-backdrop-filter: var(--lg-fx); }
+.lens { backdrop-filter: blur(5px) var(--lens) saturate(1.8); }
+.ctx.lens { backdrop-filter: blur(8px) var(--lens) saturate(1.8); } /* more text on it, so a calmer background */
+.ctx { border-radius: 17px; } .ctx button { border-radius: 12px; }
+.selbar { border-radius: 24px; } .sb-a button { border-radius: 16px; }
+.sb-a button:hover { background: var(--lg-pick); }
+#dlbar { border-radius: 22px; }
+.tip { border-radius: 12px; }
+
+/* sheets lie on a veil that is already blurred: letting it through is enough */
+.sheet, .chatwin { background: var(--lg-thick); }
+.sheet::after, .chatwin::after { content: ""; position: absolute; inset: 0; z-index: 5; border-radius: inherit; pointer-events: none; box-shadow: var(--lg-rim); }
+.sheet { position: relative; }
+.chatwin { backdrop-filter: var(--lg-fx); -webkit-backdrop-filter: var(--lg-fx); }
+.cw-head { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.s-body.gray { background: transparent; }
+
+.fab { background: radial-gradient(90% 60% at 50% 4%, rgba(255, 255, 255, .5), transparent 70%), linear-gradient(180deg, #3d9bff, #0066e0); }
+.fab, .fab:hover { box-shadow: 0 10px 26px rgba(0, 102, 224, .36), inset 0 0 0 .5px rgba(255, 255, 255, .35), inset 1px 1.5px 1px -.5px rgba(255, 255, 255, .85), inset -1px -1px 1px -.5px rgba(255, 255, 255, .45); }
+.lb-top .btn, .lb-top .iconbtn, .lb-nav, .lb-msg .btn { box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16), inset 1px 1.5px 1px -.5px rgba(255, 255, 255, .5), inset -1px -1px 1px -.5px rgba(255, 255, 255, .25); }
+
+@media (min-width: 801px) {
+  /* nothing scrolls below the sidebar, so it needs no blur of its own */
+  .side { top: 10px; height: calc(100vh - 20px); margin: 10px 0 10px 10px; border: 0; border-radius: 24px; background: var(--lg); box-shadow: var(--lg-rim), var(--lg-drop); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .nav a { border-radius: 12px; } .nav a.on { background: var(--lg-pick); }
+  .quota { border-radius: 16px; background: var(--lg); box-shadow: var(--lg-rim), 0 0 0 .5px var(--sep); }
+}
+@media (min-width: 2200px) { .side { height: calc(100vh / 1.15 - 20px); } }
+@media (max-width: 800px) {
+  .side { left: 12px; right: 12px; width: auto; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 5px; border: 0; border-radius: 32px; background: var(--lg); box-shadow: var(--lg-rim), var(--lg-drop); backdrop-filter: var(--lg-fx); -webkit-backdrop-filter: var(--lg-fx); }
+  .nav a { padding: 6px 0 5px; border-radius: 27px; transition: background .35s var(--glide), color .2s; }
+  .nav a, .nav a svg { color: var(--label-2); }
+  .nav a.on { background: var(--lg-pick) !important; }
+  .selecting .side { transform: translateY(calc(100% + 24px + env(safe-area-inset-bottom))); }
+  .fab { bottom: calc(86px + env(safe-area-inset-bottom)); }
+  #dlbar { bottom: calc(86px + env(safe-area-inset-bottom)); }
+  .ctx { background: var(--lg-thick); border-radius: 28px; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .ctx button { border-radius: 20px; }
+  .selbar { border-radius: 28px; }
+  .sheet { border-radius: 30px 30px 0 0; }
+  .chatwin { border-radius: 30px 30px 0 0; background: var(--card); backdrop-filter: none; -webkit-backdrop-filter: none; } /* large and moving: blurring behind it would stutter */
+  body:has(.ctx, .sheet-wrap) .selbar, body:has(.ctx, .sheet-wrap) .side { background: var(--card); backdrop-filter: none; -webkit-backdrop-filter: none; } /* already behind a blur */
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme="dark"] { --lg: var(--card); --lg-thick: var(--card); --lg-fx: none; }
+  .lens { backdrop-filter: none; }
+}

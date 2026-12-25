@@ -370,6 +370,35 @@ async function busy(btn, fn) {
   try { return await fn(); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = html; btn.style.minWidth = ''; } }
 }
 
+// Liquid glass: bends what lies behind the edge of a floating bar or menu, as thick glass does.
+// Only Chromium can use an SVG filter as a backdrop; other browsers, and phones, keep the plain blur.
+const LENS = !!window.chrome && CSS.supports('backdrop-filter', 'url(#a)');
+function lens(el, name) {
+  const w = el.offsetWidth, h = el.offsetHeight;
+  if (!LENS || innerWidth <= 800 || !w || !h) return el.classList.remove('lens');
+  let box = $('#lenses');
+  if (!box) { box = document.createElement('div'); box.id = 'lenses'; box.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden'; document.body.appendChild(box); }
+  const id = 'lens-' + name, size = w + 'x' + h;
+  let f = $('#' + id);
+  if (f?.dataset.size !== size) {
+    // red and green say how far each point looks sideways and up or down; 128 means straight through
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d'), img = g.createImageData(w, h), r = Math.min(parseFloat(getComputedStyle(el).borderRadius) || 0, w / 2, h / 2), rim = Math.min(18, h / 3);
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
+      const px = x + .5 - w / 2, py = y + .5 - h / 2, qx = Math.abs(px) - w / 2 + r, qy = Math.abs(py) - h / 2 + r;
+      const corner = qx > 0 && qy > 0, len = corner ? Math.hypot(qx, qy) : Math.max(qx, qy);
+      const k = Math.min(1, Math.max(0, 1 - (r - len) / rim)) ** 2;
+      const nx = corner ? qx / len : qx > qy ? 1 : 0, ny = corner ? qy / len : qx > qy ? 0 : 1;
+      img.data[i] = 128 - Math.sign(px) * nx * k * 127; img.data[i + 1] = 128 - Math.sign(py) * ny * k * 127; img.data[i + 2] = 128; img.data[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    f?.closest('svg').remove();
+    box.insertAdjacentHTML('beforeend', `<svg width="0" height="0" aria-hidden="true"><filter id="${id}" data-size="${size}" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feImage href="${c.toDataURL()}" x="0" y="0" width="${w}" height="${h}" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="44" xChannelSelector="R" yChannelSelector="G"/></filter></svg>`);
+  }
+  el.style.setProperty('--lens', `url(#${id})`);
+  el.classList.add('lens');
+}
+
 // context menu
 function ctxMenu(x, y, items, entry) {
   closeCtx();
@@ -383,6 +412,7 @@ function ctxMenu(x, y, items, entry) {
   const r = m.getBoundingClientRect();
   m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  lens(m, 'menu');
   m.onclick = (e) => { const b = e.target.closest('[data-i]'); if (!b) return; closeCtx(); items[+b.dataset.i].run(); };
 }
 function closeCtx() {
@@ -396,6 +426,7 @@ function closeCtx() {
 }
 document.addEventListener('click', (e) => { if (!e.target.closest('#ctx')) closeCtx(); });
 window.addEventListener('blur', closeCtx);
+window.addEventListener('resize', () => { const b = $('#selbar'); if (b) lens(b, 'bar'); });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && closeOverlay()) e.preventDefault(); // handled: it must not also end the selection below
@@ -1738,6 +1769,7 @@ function drawSelbar() {
       x: () => setMulti(false),
     })[b.dataset.a]();
   });
+  lens(bar, 'bar');
 }
 const manyActions = (list) => [
   { icon: 'download', label: `打包下载 ${list.length} 项`, run: () => downloadEntries(list) },
