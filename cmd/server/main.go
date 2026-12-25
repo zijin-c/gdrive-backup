@@ -215,6 +215,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// public file share (no admin login required)
 	mux.HandleFunc("GET /s/{id}", s.handleSharePage)
 	mux.HandleFunc("GET /s/{id}/download", s.handleShareDownload)
+	mux.HandleFunc("GET /s/{id}/start", s.handleShareStart)
+	mux.HandleFunc("GET /s/{id}/file", s.handleShareFile)
 	mux.HandleFunc("GET /api/public/share/{id}", s.handleShareInfo)
 
 	mux.HandleFunc("GET /api/update", s.auth(s.handleUpdateStatus))

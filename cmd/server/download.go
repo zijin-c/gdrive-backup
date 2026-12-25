@@ -221,9 +221,10 @@ func (d *driveReader) Close() error {
 // Content-Disposition.
 func (s *Server) serveDriveFile(w http.ResponseWriter, r *http.Request, dc *proto.DriveConf, rel string) {
 	fail := func(code int, msg string) {
-		for _, h := range []string{"Content-Disposition", "Cache-Control", "Etag"} {
+		for _, h := range []string{"Content-Disposition", "Cache-Control", "Etag", "Set-Cookie", cdnCacheHeader} {
 			w.Header().Del(h)
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		writeErr(w, code, msg)
 	}
 	st, err := statDriveFile(r.Context(), dc, rel)
@@ -267,8 +268,9 @@ func (s *Server) serveDriveFile(w http.ResponseWriter, r *http.Request, dc *prot
 	}
 }
 
-// firstRequest tells the start of a download from its later pieces, for counting.
+// firstRequest tells the start of a download from its later pieces, for counting. Split downloads
+// ask for a single byte first, to learn the size.
 func firstRequest(r *http.Request) bool {
 	rng := r.Header.Get("Range")
-	return r.Method == "GET" && (rng == "" || strings.HasPrefix(rng, "bytes=0-"))
+	return r.Method == "GET" && (rng == "" || strings.HasPrefix(rng, "bytes=0-") && rng != "bytes=0-0")
 }

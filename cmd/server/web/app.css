@@ -937,5 +937,13 @@ svg.i.fill { stroke-width: 0; }
   .main > .wrap { max-width: 1680px; padding: 48px 56px 120px; }
   .ov-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 24px; align-items: start; }
   .ov-cols > div { min-width: 0; }
+  .side { width: 264px; }
+  .nav { gap: 2px; }
+  .nav a { height: 38px; font-size: var(--fs-md); }
+  .nav .cap, .nav a .c, .quota .s { font-size: var(--fs-sm); }
+  .quota .t { font-size: var(--fs-base); }
 }
-@media (min-width: 2200px) { .main > .wrap { zoom: 1.15; } }
+@media (min-width: 2200px) {
+  .main > .wrap, .side { zoom: 1.15; }
+  .side { height: calc(100vh / 1.15); }
+}

@@ -65,7 +65,7 @@ func webUI() http.Handler {
 			return
 		}
 		assets = map[string]*asset{}
-		for name, ct := range map[string]string{"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"} {
+		for name, ct := range map[string]string{"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8", "dl.js": "text/javascript; charset=utf-8"} {
 			a, err := loadAsset(files, name, ct)
 			if err != nil {
 				return nil, nil, err

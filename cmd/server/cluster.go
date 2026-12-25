@@ -981,7 +981,7 @@ func localPath(p string) bool {
 	if strings.HasPrefix(p, "/api/cluster/log/") {
 		return true
 	}
-	return !strings.HasPrefix(p, "/api/") && !(strings.HasPrefix(p, "/s/") && strings.HasSuffix(p, "/download"))
+	return !strings.HasPrefix(p, "/api/") && !(strings.HasPrefix(p, "/s/") && (strings.HasSuffix(p, "/download") || strings.HasSuffix(p, "/start") || strings.HasSuffix(p, "/file")))
 }
 
 func (s *Server) clusterMW(h http.Handler) http.Handler {

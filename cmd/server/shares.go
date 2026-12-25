@@ -6,8 +6,12 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"gbackup/internal/proto"
 )
 
 func (st *Store) Share(id string) *Share {
@@ -120,6 +124,8 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 
 // ---------- Public share endpoints ----------
 
+var shareToken = regexp.MustCompile(`^[a-z0-9]{8,32}$`)
+
 func (s *Server) handleShareInfo(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.st.mu.Lock()
@@ -137,6 +143,7 @@ func (s *Server) handleShareInfo(w http.ResponseWriter, r *http.Request) {
 		"need_code":  sh.Code != "",
 		"expires_at": sh.ExpiresAt,
 		"expired":    shareExpired(sh),
+		"cached":     shareCacheable(sh, sh.Size),
 		"downloads":  sh.Downloads,
 		"created_at": sh.CreatedAt,
 	}
@@ -194,10 +201,101 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+		// The page can't see its download begin, but this cookie arrives with the first bytes.
+		setShareStarted(w, r, id)
 		s.serveDriveFile(w, r, dc, p)
 		return
 	}
 	s.streamFile(w, r, dc, p)
+}
+
+func setShareStarted(w http.ResponseWriter, r *http.Request, id string) {
+	if t := r.URL.Query().Get("t"); shareToken.MatchString(t) {
+		http.SetCookie(w, &http.Cookie{Name: "gb_dl_" + t, Value: "1", Path: "/s/" + id, MaxAge: 60, SameSite: http.SameSiteLaxMode})
+	}
+}
+
+// Shared files without a code may be kept by Cloudflare close to the people who download them. They
+// have an address of their own, so that a cache rule can't touch anything else. Browsers and other
+// proxies ignore this header.
+const (
+	cdnCacheHeader = "Cloudflare-CDN-Cache-Control"
+	cdnMaxSize     = 512 * 1000 * 1000 // what the free plan keeps
+	cdnMaxAge      = time.Hour         // a cancelled share may live on for this long
+)
+
+func shareCacheable(sh *Share, size int64) bool {
+	return sh.Code == "" && size > 0 && size <= cdnMaxSize
+}
+
+// openShare finds a share that needs no code, or answers the request itself.
+func (s *Server) openShare(w http.ResponseWriter, r *http.Request) (Share, *proto.DriveConf, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	s.st.mu.Lock()
+	var sh Share
+	if p := s.st.Share(r.PathValue("id")); p != nil {
+		sh = *p
+	}
+	s.st.mu.Unlock()
+	switch {
+	case sh.ID == "" || sh.Code != "":
+		writeErr(w, 404, "分享链接不存在或已被取消")
+		return sh, nil, false
+	case shareExpired(&sh):
+		writeErr(w, 410, "分享链接已过期")
+		return sh, nil, false
+	}
+	dc, err := s.driveConf()
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return sh, nil, false
+	}
+	return sh, dc, true
+}
+
+// handleShareStart counts the download, which the panel doesn't see once the file is cached, and sends
+// the browser to the file. The address changes with the file, so that nobody gets an old version.
+func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
+	sh, dc, ok := s.openShare(w, r)
+	if !ok {
+		return
+	}
+	st, err := statDriveFile(r.Context(), dc, sh.Path)
+	if err != nil {
+		writeErr(w, 502, truncTailUTF8(err.Error(), 400))
+		return
+	}
+	if !shareCacheable(&sh, st.Size) {
+		http.Redirect(w, r, "/s/"+sh.ID+"/download?"+r.URL.RawQuery, http.StatusFound)
+		return
+	}
+	s.st.mu.Lock()
+	if p := s.st.Share(sh.ID); p != nil {
+		p.Downloads++
+		s.st.Save()
+	}
+	s.st.mu.Unlock()
+	setShareStarted(w, r, sh.ID)
+	http.Redirect(w, r, "/s/"+sh.ID+"/file?v="+strings.Trim(st.etag(), "\""), http.StatusFound)
+}
+
+func (s *Server) handleShareFile(w http.ResponseWriter, r *http.Request) {
+	sh, dc, ok := s.openShare(w, r)
+	if !ok {
+		return
+	}
+	age := cdnMaxAge
+	if !sh.ExpiresAt.IsZero() {
+		age = min(age, time.Until(sh.ExpiresAt))
+	}
+	// Only the current version, and never under an address that belongs to another one.
+	if st, err := statDriveFile(r.Context(), dc, sh.Path); err == nil && shareCacheable(&sh, st.Size) &&
+		r.URL.Query().Get("v") == strings.Trim(st.etag(), "\"") && age >= time.Minute {
+		w.Header().Set(cdnCacheHeader, "public, max-age="+strconv.Itoa(int(age.Seconds())))
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(sh.Name))
+	s.serveDriveFile(w, r, dc, sh.Path)
 }
 
 func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +326,7 @@ h1{margin:0;font-size:18px;font-weight:700;word-break:break-all;line-height:1.4}
 .inp:focus{box-shadow:0 0 0 1.5px var(--blue),0 0 0 4px rgba(0,113,227,.2)}
 .btn{width:100%;height:44px;border:0;border-radius:99px;background:var(--blue);color:#fff;font-size:15px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;transition:transform .2s,background .2s}
 .btn:hover{background:var(--blue2)}.btn:active{transform:scale(.97)}.btn:disabled{opacity:.5;cursor:default}
+.btn.busy:disabled{opacity:.7;cursor:progress}.spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 .btn.sec{background:var(--fill);color:var(--label);margin-top:10px;height:38px;font-size:14px}
 .err{color:var(--red);font-size:13px;margin:0 0 12px}
 .note{text-align:left;background:var(--fill2);border-radius:12px;padding:10px 12px;font-size:12px;color:var(--label2);margin-top:14px;line-height:1.6}
@@ -237,6 +336,7 @@ h1{margin:0;font-size:18px;font-weight:700;word-break:break-all;line-height:1.4}
 </head>
 <body>
 <div class="card" id="box"><div style="color:var(--label3);padding:32px 0">正在加载分享信息…</div></div>
+<script src="/dl.js"></script>
 <script>
 const id = location.pathname.split('/').pop();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -264,22 +364,61 @@ function docSvg(name){
       + '<div class="meta"><span class="pill">' + bytes(d.size) + '</span><span class="pill">' + esc(exp) + '</span>' + (d.encrypted ? '<span class="pill orange">AES-256 加密</span>' : '') + '</div>'
       + (d.need_code ? '<input class="inp" id="code" placeholder="请输入提取码" autocomplete="off" autofocus>' : '')
       + '<div class="err" id="err" style="display:none"></div>'
-      + '<button class="btn" id="dl">下载文件</button>'
+      + '<button class="btn" id="dl">下载文件</button><button class="btn sec" id="dlx" style="display:none">取消下载</button>'
       + (isSha ? '<button class="btn sec" id="pv">在线查看校验内容</button><div id="pvb"></div>' : '')
       + (d.encrypted ? '<div class="note">此备份已使用 AES-256 加密，下载后需使用加密密码解密：<br><code>openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in ' + esc(d.name) + ' | zstd -d | tar -x</code></div>' : '');
     if (d.need_code && urlCode) { const ci = document.getElementById('code'); if (ci) ci.value = urlCode; }
     const getCode = () => (document.getElementById('code')?.value || '').trim();
     const showErr = m => { const e = document.getElementById('err'); e.textContent = m; e.style.display = m ? '' : 'none'; };
-    document.getElementById('dl').onclick = async () => {
+    const dl = document.getElementById('dl');
+    let timer = 0;
+    // Locked from the click until the file arrives, so that nobody downloads it twice.
+    const lock = t => { dl.disabled = true; dl.classList.add('busy'); if (!dl.querySelector('.spin')) dl.innerHTML = '<span class="spin"></span><span></span>'; dl.lastChild.textContent = t; };
+    const unlock = t => { clearInterval(timer); dl.disabled = false; dl.classList.remove('busy'); dl.textContent = t; };
+    // Large files that no cache keeps near the visitor: several connections make up for the distance.
+    const inParts = async u => {
+      let handle;
+      try { handle = await showSaveFilePicker({ suggestedName: d.name }); }
+      catch (e) { if (e.name !== 'AbortError') return false; unlock('下载文件'); return true; }
+      const p = newParts(d.name, d.size), x = document.getElementById('dlx');
+      const leave = e => e.preventDefault();
+      addEventListener('beforeunload', leave);
+      x.style.display = ''; x.onclick = () => { p.cancelled = true; p.ctl.abort(); };
+      const draw = () => {
+        const v = speedOf(p.marks, p.got);
+        lock(p.saving ? '正在保存…' : !p.got ? '正在准备下载…' : p.retrying ? '网络不稳，正在续传…' : Math.floor(p.got / p.size * 100) + '%' + (v > 0 ? ' · ' + bytes(v) + '/s' + timeLeft(p.size - p.got, v) : ''));
+      };
+      draw(); timer = setInterval(draw, 500);
+      try { await fetchParts(u, handle, p); unlock('下载完成，重新下载'); }
+      catch (e) { unlock('重新下载'); showErr(p.cancelled ? '已取消下载' : e instanceof TypeError ? '网络中断，下载失败' : e.message); }
+      removeEventListener('beforeunload', leave); x.style.display = 'none';
+      return true;
+    };
+    addEventListener('pageshow', e => { if (e.persisted) unlock('下载文件'); }); // back from an error page
+    dl.onclick = async () => {
+      if (dl.disabled) return;
       showErr('');
       const c = getCode();
       if (d.need_code && !c) { showErr('请输入提取码'); return; }
-      const u = '/s/' + encodeURIComponent(id) + '/download' + (c ? '?code=' + encodeURIComponent(c) : '');
+      const u = '/s/' + encodeURIComponent(id) + (d.cached ? '/start' : '/download') + (c ? '?code=' + encodeURIComponent(c) : '');
+      lock('正在准备下载…');
       if (d.need_code) {
-        const chk = await fetch(u + '&check=1');
-        if (!chk.ok) { const j = await chk.json().catch(()=>({})); showErr(j.error || '提取码不正确'); return; }
+        try {
+          const chk = await fetch(u + '&check=1');
+          if (!chk.ok) { const j = await chk.json().catch(()=>({})); unlock('下载文件'); showErr(j.error || '提取码不正确'); return; }
+        } catch (e) { unlock('下载文件'); showErr('网络连接失败，请重试'); return; }
       }
-      location.href = u;
+      if (!d.cached && typeof fetchParts === 'function' && canParts(d.size) && await inParts(u)) return;
+      const t = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+      const began = Date.now();
+      timer = setInterval(() => {
+        if (document.cookie.includes('gb_dl_' + t + '=')) {
+          clearInterval(timer);
+          dl.classList.remove('busy'); dl.textContent = '已开始下载';
+          setTimeout(() => unlock('重新下载'), d.cached ? 8000 : 4000);
+        } else if (Date.now() - began > 90000) { unlock('重新下载'); showErr('等待时间较长，如果浏览器还没有开始下载，请再试一次'); }
+      }, 300);
+      location.href = u + (c ? '&' : '?') + 't=' + t;
     };
     const pv = document.getElementById('pv');
     if (pv) pv.onclick = async () => {
