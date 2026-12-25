@@ -490,11 +490,13 @@ async function loadStorage(refresh) {
 }
 function storageSegments(s) {
   const base = s.total > 0 ? s.total : Math.max(s.backup, 1);
-  const segs = (s.agents || []).slice(0, 6).map((g, i) => ({ name: g.name, bytes: g.bytes, color: PAL[i % PAL.length] }));
-  const rest = (s.agents || []).slice(6).reduce((a, g) => a + g.bytes, 0);
-  if (rest) segs.push({ name: '其他服务器', bytes: rest, color: '#8e8e93' });
+  // All servers together, however many there are; groups without an id are folders of the user's own.
+  const servers = (s.agents || []).filter(g => g.id), segs = [];
+  const vps = servers.reduce((n, g) => n + g.bytes, 0), own = Math.max(0, s.backup - vps);
+  if (vps) segs.push({ name: 'VPS 备份', bytes: vps, color: PAL[0], tip: servers.map(g => `${g.name} ${bytes(g.bytes)}`).join('\n') });
+  if (own) segs.push({ name: '云盘文件', bytes: own, color: PAL[1] });
   const other = s.total > 0 ? Math.max(0, s.used - s.backup) : 0;
-  if (other > 0) segs.push({ name: '非备份文件', bytes: other, color: 'var(--label-4)' });
+  if (other > 0) segs.push({ name: 'Drive 其他内容', bytes: other, color: 'var(--label-4)' });
   return { base, segs };
 }
 function updateQuota() {
@@ -598,7 +600,7 @@ function storageCard(s, compact) {
       </div>
       ${compact ? `<a class="btn sm" href="#/drive">管理${icon('right', 13, '', 2.2)}</a>` : `<button class="btn sm" id="st-refresh">${icon('refresh', 13)}刷新</button>`}
     </div>
-    <div class="sbar">${segs.map(g => `<i title="${esc(g.name)} · ${bytes(g.bytes)}" style="width:${Math.max(.6, g.bytes / base * 100)}%;background:${g.color}"></i>`).join('')}</div>
+    <div class="sbar">${segs.map(g => `<i title="${esc(g.name)} · ${bytes(g.bytes)}${g.tip ? '\n' + esc(g.tip) : ''}" style="width:${Math.max(.6, g.bytes / base * 100)}%;background:${g.color}"></i>`).join('')}</div>
     <div class="legend">${segs.map(g => `<span><i style="background:${g.color}"></i>${esc(g.name)} <b>${bytes(g.bytes)}</b></span>`).join('')}${!segs.length ? '<span>还没有备份文件</span>' : ''}</div>
     ${s.total > 0 ? '' : `<div class="xs faint" style="margin-top:10px">${s.scope === 'shared_drive' ? '共享云端硬盘使用 Workspace 组织的共享存储池，没有单独的容量上限。' : ''}</div>`}
     ${s.error ? `<div class="note err" style="margin-top:12px">${icon('alert', 15)}<div>${esc(s.error)}</div></div>` : ''}
@@ -2036,7 +2038,7 @@ function drawExtra() {
   const colorOf = (j) => { const i = s.agents.findIndex(a => a.key === j.group); return PAL[(i < 0 ? 7 : i) % PAL.length]; };
   box.innerHTML = `<div class="grid g2" style="margin-top:0">
     <div><div class="sec-t"><h2>按任务占用</h2></div>
-      <div class="list">${s.jobs.slice(0, 8).map(j => `<div class="usage-row"><span class="dot" style="background:${colorOf(j)}"></span><div style="width:34%;min-width:0"><div class="ell" style="font-weight:500;font-size:var(--fs-base)">${esc(j.name)}</div></div><div class="ub"><i style="width:${j.bytes / max * 100}%;background:${colorOf(j)}"></i></div><span class="small num" style="width:70px;text-align:right">${bytes(j.bytes)}</span></div>`).join('')}</div></div>
+      <div class="list">${s.jobs.slice(0, 8).map(j => `<div class="usage-row"><span class="dot" style="background:${colorOf(j)}"></span><div style="width:34%;min-width:0"><div class="ell" style="font-weight:500;font-size:var(--fs-base)">${esc(j.name)}</div>${(() => { const a = s.agents.find(x => x.key === j.group && x.id); return a ? `<div class="xs muted ell">${esc(a.name)}</div>` : ''; })()}</div><div class="ub"><i style="width:${j.bytes / max * 100}%;background:${colorOf(j)}"></i></div><span class="small num" style="width:70px;text-align:right">${bytes(j.bytes)}</span></div>`).join('')}</div></div>
     <div><div class="sec-t"><h2>最大的快照</h2>${s.trashed ? `<span class="aside">回收站 ${bytes(s.trashed)}</span>` : ''}</div>
       <div class="list">${s.largest.map(f => `<div class="li go" data-lp="${esc(f.path)}"><div class="lead-ic">${DOC(f.name, 26)}</div><div class="grow"><div class="t ell" style="font-size:var(--fs-base)">${esc(f.name)}</div><div class="s">${fmt(f.mtime)}</div></div><span class="small num">${bytes(f.size)}</span></div>`).join('')}</div></div>
   </div>`;
