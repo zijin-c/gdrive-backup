@@ -385,7 +385,15 @@ function ctxMenu(x, y, items, entry) {
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   m.onclick = (e) => { const b = e.target.closest('[data-i]'); if (!b) return; closeCtx(); items[+b.dataset.i].run(); };
 }
-function closeCtx() { $('#ctx')?.remove(); $('#ctx-veil')?.remove(); }
+function closeCtx() {
+  [$('#ctx'), $('#ctx-veil')].forEach(n => {
+    if (!n) return;
+    if (innerWidth > 800) return n.remove();
+    n.removeAttribute('id'); // closed from here on; it only has to slide away
+    n.classList.add('out');
+    setTimeout(() => n.remove(), 200);
+  });
+}
 document.addEventListener('click', (e) => { if (!e.target.closest('#ctx')) closeCtx(); });
 window.addEventListener('blur', closeCtx);
 

@@ -934,14 +934,28 @@ svg.i.fill { stroke-width: 0; }
 
 /* ---------- phones: sheets and the selection bar ---------- */
 @media (max-width: 800px) {
-  html:has(.sheet-wrap, .ctx, .chatwin, .lb-veil) { overflow: hidden; } /* the page behind stays put */
+  html:has(.sheet-wrap, .ctx:not(.out), .chatwin, .lb-veil) { overflow: hidden; } /* the page behind stays put */
   .s-body, .ctx, .lb-text { overscroll-behavior: contain; }
   .sheet { position: relative; }
   .s-head { padding-top: 22px; touch-action: none; user-select: none; -webkit-user-select: none; }
   .s-head::before { content: ""; position: absolute; top: 7px; left: 50%; width: 36px; height: 5px; margin-left: -18px; border-radius: 5px; background: var(--fill); }
   .sheet.out { animation: down-sheet .22s ease-in forwards; }
   @keyframes down-sheet { to { transform: translateY(100%); } }
-  .ctx { animation: up-ctx .3s var(--out) both; }
+  /* blurring what is behind a moving layer costs phones too much: they get plain colours */
+  .veil, .ctx, .selbar, .selecting .side { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .veil { background: rgba(0, 0, 0, .4); }
+  .selbar { background: var(--card); }
+  .ctx { animation: up-ctx .26s var(--out) both; will-change: transform; }
+  .ctx.out { animation: down-ctx .2s ease-in forwards; pointer-events: none; }
+  .ctx-veil { will-change: opacity; }
+  .ctx-veil.out { animation: fade-out .2s ease forwards; pointer-events: none; }
+  @keyframes down-ctx { to { transform: translateY(calc(100% + 16px)); } }
+  @keyframes fade-out { to { opacity: 0; } }
+  /* a tap answers at once, and no highlight stays behind under the finger */
+  .ctx button:hover { background: transparent; color: var(--label); }
+  .ctx button.red:hover { background: transparent; color: var(--red); }
+  .sb-a button:hover { background: transparent; }
+  .ctx button:active, .ctx button.red:active, .sb-a button:active { background: var(--fill-2); }
   @keyframes up-ctx { from { transform: translateY(calc(100% + 16px)); } }
   .chatwin { height: 88dvh !important; }
 
